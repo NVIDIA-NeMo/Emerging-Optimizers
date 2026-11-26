@@ -113,6 +113,7 @@ class OrthogonalizedOptimizer(opt_mixin.WeightDecayMixin, optim.Optimizer, Gener
         if scaled_orthogonalize_fn is None:
             logging.warning("scaled_orthogonalize_fn not provided. Using noop")
             scaled_orthogonalize_fn = torch.nn.Identity()
+        opt_mixin._validate_common_hparams(lr=lr, weight_decay=weight_decay, momentum=momentum)
 
         self.fp32_matmul_prec = fp32_matmul_prec
         self.nesterov = nesterov

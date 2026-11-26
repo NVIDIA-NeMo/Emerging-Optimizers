@@ -136,6 +136,13 @@ class TpRekls(opt_mixin.WeightDecayMixin, optim.Optimizer):
         tp_group: dist.ProcessGroup,
         fp32_matmul_prec: FP32MatmulPrecT = "high",
     ) -> None:
+        opt_mixin._validate_common_hparams(
+            lr=lr,
+            weight_decay=weight_decay,
+            betas=betas,
+            shampoo_beta=shampoo_beta,
+            eps=eps,
+        )
         self.tp_group = tp_group
         self.tp_size = get_pg_size(tp_group)
         self.tp_rank = get_pg_rank(tp_group)

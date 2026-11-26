@@ -323,6 +323,15 @@ class AdaptiveMuonTest(parameterized.TestCase):
                 fp32_matmul_prec="highest",
             )
 
+    @parameterized.parameters(
+        {"kwargs": {"beta2": 1.0}, "message": "Invalid beta2"},
+        {"kwargs": {"eps": -1e-8}, "message": "Invalid epsilon"},
+    )
+    def test_invalid_beta2_or_eps_raises_value_error(self, kwargs: dict, message: str) -> None:
+        test_param = nn.Parameter(torch.randn(8, 16, device=FLAGS.device))
+        with self.assertRaisesRegex(ValueError, message):
+            AdaptiveMuon([test_param], lr=0.01, momentum=0.9, weight_decay=0.0, **kwargs)
+
 
 if __name__ == "__main__":
     absltest.main()

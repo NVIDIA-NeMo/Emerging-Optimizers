@@ -18,12 +18,11 @@ import torch
 from absl import logging
 from torch.optim.optimizer import ParamsT
 
-from emerging_optimizers.mixin import WeightDecayT
+from emerging_optimizers.mixin import WeightDecayT, _validate_common_hparams
 from emerging_optimizers.registry import register_optimizer
 from emerging_optimizers.scalar_optimizers.base import (
     SingleMomentumOptimizer,
     TwoMomentsOptimizer,
-    _validate_common_hparams,
 )
 from emerging_optimizers.scalar_optimizers.update_functions import (
     calculate_laprop_update,

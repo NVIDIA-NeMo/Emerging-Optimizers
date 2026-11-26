@@ -142,6 +142,19 @@ class MOSOTest(parameterized.TestCase):
         with self.assertRaises(TypeError):
             MOSO([param], lr=0.001, betas=(0.9, 0.95))
 
+    @parameterized.parameters(
+        {"kwargs": {"lr": -0.1}, "message": "Invalid learning rate"},
+        {"kwargs": {"weight_decay": -0.1}, "message": "Invalid weight_decay"},
+        {"kwargs": {"momentum": 1.0}, "message": "Invalid momentum"},
+        {"kwargs": {"rms_beta": 1.0}, "message": "Invalid rms_beta"},
+        {"kwargs": {"shampoo_beta": 1.0}, "message": "Invalid shampoo_beta"},
+        {"kwargs": {"eps": -1e-8}, "message": "Invalid epsilon"},
+    )
+    def test_invalid_arguments_raise(self, kwargs: dict, message: str) -> None:
+        param = torch.randn((4, 4), requires_grad=True, device=FLAGS.device)
+        with self.assertRaisesRegex(ValueError, message):
+            MOSO([param], **kwargs)
+
 
 if __name__ == "__main__":
     absltest.main()

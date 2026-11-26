@@ -213,11 +213,13 @@ class NormalizedOptimizerFunctionalTest(parameterized.TestCase):
         ("sgd_negative_lr", ObliqueSGD, {"lr": -1.0}, "Invalid learning rate"),
         ("sgd_momentum_out_of_range", ObliqueSGD, {"momentum": 1.0}, "Invalid momentum"),
         ("sgd_negative_weight_decay", ObliqueSGD, {"weight_decay": -0.1}, "Invalid weight_decay"),
+        ("sgd_negative_eps", ObliqueSGD, {"eps": -1e-8}, "Invalid epsilon"),
         ("steepest_sgd_negative_lr", ObliqueSteepestSGD, {"lr": -1.0}, "Invalid learning rate"),
         ("adam_negative_lr", ObliqueAdam, {"lr": -1.0}, "Invalid learning rate"),
         ("adam_beta1_out_of_range", ObliqueAdam, {"betas": (1.0, 0.99)}, "Invalid beta1"),
         ("adam_beta2_out_of_range", ObliqueAdam, {"betas": (0.9, 1.0)}, "Invalid beta2"),
         ("adam_negative_weight_decay", ObliqueAdam, {"weight_decay": -0.1}, "Invalid weight_decay"),
+        ("adam_negative_eps", ObliqueAdam, {"eps": -1e-8}, "Invalid epsilon"),
         ("steepest_adam_negative_lr", ObliqueSteepestAdam, {"lr": -1.0}, "Invalid learning rate"),
     )
     def test_invalid_param_raises_value_error(self, opt_cls, kwargs, error_msg) -> None:

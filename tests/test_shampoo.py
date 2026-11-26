@@ -433,7 +433,7 @@ class ShampooBaseTest(parameterized.TestCase):
 
         optimizer.step()
 
-    @parameterized.product(lr=[0.25, 0.125], momentum=[0.0, 75], weight_decay=[0.125, 0.05])
+    @parameterized.product(lr=[0.25, 0.125], momentum=[0.0, 0.75], weight_decay=[0.125, 0.05])
     def test_step_3steps_close_to_sgd(self, lr: float, momentum: float, weight_decay: float) -> None:
         p = torch.nn.Parameter(torch.randn(4, 3, device=self.device))
         expected = p.detach().clone()
@@ -470,6 +470,10 @@ class ShampooBaseTest(parameterized.TestCase):
 
     @parameterized.parameters(
         {"kwargs": {"lr": -1.0}, "message": "Invalid learning rate"},
+        {"kwargs": {"lr": 1e-3, "weight_decay": -0.1}, "message": "Invalid weight_decay value"},
+        {"kwargs": {"lr": 1e-3, "momentum": 1.0}, "message": "Invalid momentum"},
+        {"kwargs": {"lr": 1e-3, "shampoo_beta": 1.0}, "message": "Invalid shampoo_beta"},
+        {"kwargs": {"lr": 1e-3, "eps": -1e-8}, "message": "Invalid epsilon value"},
         {"kwargs": {"lr": 1e-3, "p_root_inv": -2}, "message": "p_root_inv must be positive integer"},
     )
     def test_invalid_arguments_raise(self, kwargs: dict, message: str) -> None:

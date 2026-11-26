@@ -76,12 +76,7 @@ class PSGDPro(opt_mixin.WeightDecayMixin, torch.optim.Optimizer):
         warmup_steps: int = 10000,
         max_update_rms: float = 0.0,
     ) -> None:
-        if lr < 0.0:
-            raise ValueError(f"Invalid learning rate: {lr}")
-        if weight_decay < 0.0:
-            raise ValueError(f"Invalid weight_decay value: {weight_decay}")
-        if not 0.0 <= momentum < 1.0:
-            raise ValueError(f"Invalid momentum: {momentum}")
+        opt_mixin._validate_common_hparams(lr=lr, weight_decay=weight_decay, momentum=momentum)
         if not 0.0 <= beta_lip < 1.0:
             raise ValueError(f"Invalid beta_lip: {beta_lip}")
         if precond_lr < 0.0:

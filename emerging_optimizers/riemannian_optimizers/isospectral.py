@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 import torch
 from torch.optim.optimizer import Optimizer, ParamsT
 
+from emerging_optimizers import mixin as opt_mixin
 from emerging_optimizers import registry, utils
 
 
@@ -107,10 +108,7 @@ class Iso(Optimizer):
         *,
         fp32_matmul_prec: utils.FP32MatmulPrecT = "highest",
     ) -> None:
-        if lr < 0.0:
-            raise ValueError(f"Invalid learning rate: {lr}")
-        if not 0.0 <= momentum < 1.0:
-            raise ValueError(f"Invalid momentum value: {momentum}")
+        opt_mixin._validate_common_hparams(lr=lr, momentum=momentum)
         if retraction not in ("qr", "polar", "cayley", "newton_schulz"):
             raise ValueError(f"Invalid retraction: {retraction}")
 
