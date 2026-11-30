@@ -130,7 +130,7 @@ for the algorithm and pre-training configuration.
 
 For example, suppose ranks `[0, 1]` and `[2, 3]` each hold a row-sharded copy of
 the same embedding table. Use a separate `matrix_row_group` for each copy, not
-`torch.distributed.WORLD`, and pass the row count of one table as
+`torch.distributed.group.WORLD`, and pass the row count of one table as
 `table_num_rows`.
 
 ```python
