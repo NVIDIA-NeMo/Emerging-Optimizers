@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Environment setup
 
-The canonical environment is the NGC PyTorch container (`docker/Dockerfile.ci` builds from `nvcr.io/nvidia/pytorch:26.02-py3`); torch, triton, and the CUDA libs come from the base image, **not** uv. The Dockerfile is the source of truth for how to bring up an env that matches CI:
+The canonical environment is the NGC PyTorch container (`docker/Dockerfile.ci` builds from `nvcr.io/nvidia/pytorch:26.10-py3`); torch, triton, and the CUDA libs come from the base image, **not** uv. The Dockerfile is the source of truth for how to bring up an env that matches CI:
 
 ```
 # Inside the NGC pytorch container:

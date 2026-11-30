@@ -34,5 +34,11 @@ for test in `find tests/convergence -type f -name '*_test.py'`; do
     coverage run -p --source=emerging_optimizers $test --device=cuda --seed="$fix_seed" -v -2 --xml_output_file="$report_name" || error=1
 done
 
+# Touch torch.compile path
+unset TORCH_COMPILE_DISABLE
+python tests/test_aurora.py AuroraTest.test_default_medium_precision_update_is_close_to_reference --device=cuda --seed=42 -v -2 --xml_output_file=test-results/tests/test_aurora_compile.xml || error=1
+python tests/test_shampoo.py --device=cuda --seed=42 -k smoke -v -2 --xml_output_file=test-results/tests/test_shampoo_compile.xml || error=1
+python tests/test_soap_v3.py --device=cuda --seed=42 -k smoke -v -2 --xml_output_file=test-results/tests/test_soap_v3_compile.xml || error=1
+python tests/contrib/test_muown.py --device=cuda --seed=42 -k smoke -v -2 --xml_output_file=test-results/tests/test_muown_compile.xml || error=1
 
 exit "${error}"
