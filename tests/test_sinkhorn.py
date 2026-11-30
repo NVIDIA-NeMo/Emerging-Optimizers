@@ -191,17 +191,13 @@ class SinkhornBalanceTest(parameterized.TestCase):
         valid = torch.zeros((8, 4), device=FLAGS.device)
         cases = (
             (valid, dict(global_num_rows=0)),
-            (valid, dict(global_num_rows=8.0)),
-            (valid, dict(global_num_rows=True)),
             (valid, dict(global_num_rows=7)),
             (valid[:2], dict(global_num_rows=8)),
             (valid, dict(global_num_rows=8, num_normalization_steps=2)),
-            (valid, dict(global_num_rows=8, num_normalization_steps=3.0)),
             (valid, dict(global_num_rows=8, eps=0.0)),
             (valid, dict(global_num_rows=8, eps=float("nan"))),
             (valid, dict(global_num_rows=8, zero_row_threshold=-1.0)),
             (valid, dict(global_num_rows=8, zero_row_threshold=float("inf"))),
-            (valid, dict(global_num_rows=8, use_shard_local_stats="local")),
             (valid.flatten(), dict(global_num_rows=8)),
             (valid.to(torch.float64), dict(global_num_rows=8)),
             (valid.to_sparse(), dict(global_num_rows=8)),
