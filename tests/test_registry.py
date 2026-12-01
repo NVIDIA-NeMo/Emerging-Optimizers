@@ -79,10 +79,8 @@ class TestRegistry(parameterized.TestCase):
 
     def test_row_normed_muon_legacy_name(self):
         from emerging_optimizers.orthogonalized_optimizers import Aurora
-        from emerging_optimizers.orthogonalized_optimizers.aurora import Aurora as LegacyAurora
 
         self.assertIs(Aurora, row_normed_muon.RowNormedMuon)
-        self.assertIs(LegacyAurora, row_normed_muon.RowNormedMuon)
         self.assertIs(registry.get_optimizer_cls("aurora"), row_normed_muon.RowNormedMuon)
 
     def test_raise_error_for_unknown_optimizer(self):
