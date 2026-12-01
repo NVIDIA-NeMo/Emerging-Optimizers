@@ -109,7 +109,6 @@ def _refine_rows(
 
 
 @registry.register_optimizer("row_normed_muon")
-@registry.register_optimizer("aurora")  # Existing registry name for the default policy.
 class RowNormedMuon(OrthogonalizedOptimizer[HookStateT]):
     """Row-normed Muon with Aurora or Sparrow updates for tall matrices.
 

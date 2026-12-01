@@ -77,11 +77,12 @@ class TestRegistry(parameterized.TestCase):
         opt_cls = registry.get_optimizer_cls(opt_name)
         self.assertIs(opt_cls, expected_opt_cls)
 
-    def test_row_normed_muon_legacy_name(self):
-        from emerging_optimizers.orthogonalized_optimizers import Aurora
+    def test_aurora_is_only_a_row_policy(self):
+        from emerging_optimizers import orthogonalized_optimizers
 
-        self.assertIs(Aurora, row_normed_muon.RowNormedMuon)
-        self.assertIs(registry.get_optimizer_cls("aurora"), row_normed_muon.RowNormedMuon)
+        self.assertFalse(hasattr(orthogonalized_optimizers, "Aurora"))
+        with self.assertRaisesRegex(ValueError, "not found in the registry"):
+            registry.get_optimizer_cls("aurora")
 
     def test_raise_error_for_unknown_optimizer(self):
         with self.assertRaisesRegex(ValueError, "not found in the registry"):

@@ -19,7 +19,6 @@ from emerging_optimizers.orthogonalized_optimizers.muon_hyperball import *
 from emerging_optimizers.orthogonalized_optimizers.orthogonalized_optimizer import *
 from emerging_optimizers.orthogonalized_optimizers.polargrad import *
 from emerging_optimizers.orthogonalized_optimizers.row_normed_muon import *
-from emerging_optimizers.orthogonalized_optimizers.row_normed_muon import RowNormedMuon as Aurora
 from emerging_optimizers.orthogonalized_optimizers.scion import *
 from emerging_optimizers.orthogonalized_optimizers.sinkhorn_utils import *
 from emerging_optimizers.orthogonalized_optimizers.spectral_clipping_utils import *
