@@ -21,9 +21,9 @@ from absl import flags, logging
 from absl.testing import absltest, parameterized
 
 from emerging_optimizers import utils
-from emerging_optimizers.orthogonalized_optimizers import Aurora, Muon
-from emerging_optimizers.orthogonalized_optimizers.aurora import _precondition_rows, _refine_rows
+from emerging_optimizers.orthogonalized_optimizers import Muon, RowNormedMuon
 from emerging_optimizers.orthogonalized_optimizers.muon_utils import newton_schulz
+from emerging_optimizers.orthogonalized_optimizers.row_normed_muon import _precondition_rows, _refine_rows
 
 
 flags.DEFINE_enum("device", "cpu", ["cpu", "cuda"], "Device to run tests on")
@@ -67,10 +67,10 @@ def _reference_aurora_update(
     return update * math.sqrt(matrix.size(-2)) * extra_scale_factor
 
 
-def _reference_gate_value(
+def _reference_sparrow(
     matrix: torch.Tensor, *, extra_scale_factor: float = 0.2, gate_eps: float = 1e-12
 ) -> torch.Tensor:
-    """Sparrow's gate/value rule on a tall (out, in) matrix with Aurora's polar solver."""
+    """Sparrow's update on a tall (out, in) matrix with Muon's polar solver."""
     rows, cols = matrix.shape
     s = extra_scale_factor * math.sqrt(rows)
     r = s * math.sqrt(cols / rows)
@@ -79,7 +79,7 @@ def _reference_gate_value(
     return update * (r / update.norm(dim=1, keepdim=True).clamp_min(gate_eps)).clamp(max=1.0)
 
 
-class AuroraTest(parameterized.TestCase):
+class RowNormedMuonTest(parameterized.TestCase):
     def setUp(self) -> None:
         super().setUp()
         self.device = FLAGS.device
@@ -95,7 +95,7 @@ class AuroraTest(parameterized.TestCase):
     def test_update_is_close_to_diagonal_refinement_reference(self, iterations, beta, eps) -> None:
         matrix = _gen_row_scaled_matrix((96, 16), self.device)
         before = matrix.clone()
-        optimizer = Aurora(
+        optimizer = RowNormedMuon(
             [torch.nn.Parameter(matrix.clone())],
             fp32_matmul_prec="highest",
             num_aurora_steps=iterations,
@@ -110,7 +110,7 @@ class AuroraTest(parameterized.TestCase):
 
     def test_default_medium_precision_update_is_close_to_reference(self) -> None:
         matrix = _gen_row_scaled_matrix((96, 16), self.device)
-        optimizer = Aurora([torch.nn.Parameter(matrix.clone())])
+        optimizer = RowNormedMuon([torch.nn.Parameter(matrix.clone())])
         with utils.fp32_matmul_precision(optimizer.fp32_matmul_prec):
             actual = optimizer.scaled_orthogonalize_fn(matrix)
             expected = _reference_aurora_update(matrix)
@@ -120,32 +120,34 @@ class AuroraTest(parameterized.TestCase):
     @parameterized.parameters((16, 32), (16, 16))
     def test_square_and_wide_updates_match_muon_exactly(self, rows, cols) -> None:
         matrix = _gen_row_scaled_matrix((rows, cols), self.device)
-        aurora = Aurora([torch.nn.Parameter(matrix.clone())], fp32_matmul_prec="highest", num_aurora_steps=4)
+        aurora = RowNormedMuon([torch.nn.Parameter(matrix.clone())], fp32_matmul_prec="highest", num_aurora_steps=4)
         muon = Muon([torch.nn.Parameter(matrix.clone())], fp32_matmul_prec="highest")
         assert_equal(aurora.scaled_orthogonalize_fn(matrix), muon.scaled_orthogonalize_fn(matrix))
 
     @parameterized.parameters((16, 32), (16, 16))
-    def test_gate_value_square_and_wide_match_muon(self, rows, cols) -> None:
+    def test_sparrow_square_and_wide_match_muon(self, rows, cols) -> None:
         matrix = _gen_row_scaled_matrix((rows, cols), self.device)
         parameter = torch.nn.Parameter(torch.zeros_like(matrix))
-        optimizer = Aurora([parameter], row_policy="gate_value", extra_scale_factor=0.375, fp32_matmul_prec="highest")
+        optimizer = RowNormedMuon(
+            [parameter], row_policy="sparrow", extra_scale_factor=0.375, fp32_matmul_prec="highest"
+        )
         muon = Muon([parameter], extra_scale_factor=0.375, fp32_matmul_prec="highest")
         update = optimizer.orthogonalize(parameter, matrix)
         optimizer.pre_weight_update_fn_inplace(parameter, update)
         assert_equal(update, muon.orthogonalize(parameter, matrix))
 
-    def test_batched_gate_value_matches_individual_directions(self) -> None:
+    def test_batched_sparrow_matches_individual_directions(self) -> None:
         first = _gen_row_scaled_matrix((32, 8), self.device)
         first[16:] = 0  # Concentrate the polar direction on half the rows so clipping is active.
         batch = torch.stack([first, first * 1e-14, torch.zeros_like(first)])
         parameter = torch.nn.Parameter(first.clone())
-        optimizer = Aurora([parameter], row_policy="gate_value", fp32_matmul_prec="highest")
+        optimizer = RowNormedMuon([parameter], row_policy="sparrow", fp32_matmul_prec="highest")
         actual = optimizer.scaled_orthogonalize_fn(batch)
         radius = 0.2 * math.sqrt(first.size(-1))
         self.assertGreater(actual[0].norm(dim=-1).max().item(), radius)
         optimizer.pre_weight_update_fn_inplace(parameter, actual)
         assert_equal(parameter, first)
-        expected = torch.stack([_reference_gate_value(matrix) for matrix in batch])
+        expected = torch.stack([_reference_sparrow(matrix) for matrix in batch])
         torch.testing.assert_close(actual, expected, atol=1e-6, rtol=2e-5)
         assert_equal(actual[-1], torch.zeros_like(first))
 
@@ -155,7 +157,7 @@ class AuroraTest(parameterized.TestCase):
         # rows before the polar solve and short update rows at clipping time.
         floor = 0.75
         grad = torch.tensor([[0.125, 0.0], [0.0, 8.0], [1.0, 1.0], [4.0, 0.0]], device=self.device)
-        aurora, gate = [torch.nn.Parameter(torch.zeros_like(grad)) for _ in range(2)]
+        aurora, sparrow = [torch.nn.Parameter(torch.zeros_like(grad)) for _ in range(2)]
         kwargs = dict(
             extra_scale_factor=scale,
             gate_eps=floor,
@@ -164,17 +166,17 @@ class AuroraTest(parameterized.TestCase):
             weight_decay=0.0,
             fp32_matmul_prec="highest",
         )
-        for parameter, policy in ((aurora, "aurora"), (gate, "gate_value")):
-            optimizer = Aurora([parameter], row_policy=policy, **kwargs)
+        for parameter, policy in ((aurora, "aurora"), (sparrow, "sparrow")):
+            optimizer = RowNormedMuon([parameter], row_policy=policy, **kwargs)
             parameter.grad = grad.clone()
             optimizer.step()
-        expected_gate = _reference_gate_value(grad, extra_scale_factor=scale, gate_eps=floor)
-        torch.testing.assert_close(-gate, expected_gate, atol=1e-6, rtol=2e-5)
+        expected_sparrow = _reference_sparrow(grad, extra_scale_factor=scale, gate_eps=floor)
+        torch.testing.assert_close(-sparrow, expected_sparrow, atol=1e-6, rtol=2e-5)
         torch.testing.assert_close(
             -aurora, _reference_aurora_update(grad, extra_scale_factor=scale), atol=1e-6, rtol=2e-5
         )
 
-    @parameterized.parameters("aurora", "gate_value")
+    @parameterized.parameters("aurora", "sparrow")
     def test_weight_update_hook_observes_instance_policy_direction(self, policy) -> None:
         gradient = torch.tensor(
             [[0.0, 0.0], [1e-13, 0.0], [0.0, 32.0], [1.0, 1.0], [0.1, 0.0], [4.0, 0.0]],
@@ -192,7 +194,7 @@ class AuroraTest(parameterized.TestCase):
                 torch.testing.assert_close((pre_update_state - p) / lr, observed[-1], atol=1e-6, rtol=2e-5)
 
         lr, decay, momentum = 0.125, 0.25, 0.75
-        optimizer = Aurora(
+        optimizer = RowNormedMuon(
             [parameter],
             row_policy=policy,
             lr=lr,
@@ -202,7 +204,7 @@ class AuroraTest(parameterized.TestCase):
             weight_update_hook=CaptureDirection(),
         )
         buffer = torch.zeros_like(gradient)
-        reference = _reference_gate_value if policy == "gate_value" else _reference_aurora_update
+        reference = _reference_sparrow if policy == "sparrow" else _reference_aurora_update
         for grad in (gradient, gradient.roll(1, dims=0)):
             buffer.lerp_(grad, 1 - momentum)
             before = parameter.detach().clone()
@@ -218,7 +220,7 @@ class AuroraTest(parameterized.TestCase):
         matrix = _gen_row_scaled_matrix((96, 16), self.device)
         matrix[::2] = 0
         matrix[:, 1] = matrix[:, 0]  # Also exercise a rank-deficient matrix.
-        optimizer = Aurora(
+        optimizer = RowNormedMuon(
             [torch.nn.Parameter(matrix.clone())], fp32_matmul_prec="highest", num_aurora_steps=4, eps=eps
         )
         actual = optimizer.scaled_orthogonalize_fn(matrix)
@@ -231,7 +233,7 @@ class AuroraTest(parameterized.TestCase):
     def test_tiny_nonzero_rows_are_not_masked_as_zero(self) -> None:
         matrix = torch.full((8, 4), 2.0**-80, device=self.device)
         self.assertEqual(torch.count_nonzero(matrix.square()).item(), 0)
-        optimizer = Aurora([torch.nn.Parameter(matrix.clone())], fp32_matmul_prec="highest")
+        optimizer = RowNormedMuon([torch.nn.Parameter(matrix.clone())], fp32_matmul_prec="highest")
         actual = optimizer.scaled_orthogonalize_fn(matrix)
         # Use unit scale for the FP32 reference because the original norm underflows.
         expected = _reference_aurora_update(torch.ones_like(matrix))
@@ -257,7 +259,7 @@ class AuroraTest(parameterized.TestCase):
         matrix = _gen_row_scaled_matrix((96, 16), self.device)
         matrix[0] = 0
         matrix[1] *= 1e-10  # Below the relative floor at every tested global scale.
-        optimizer = Aurora([torch.nn.Parameter(matrix.clone())], fp32_matmul_prec="highest")
+        optimizer = RowNormedMuon([torch.nn.Parameter(matrix.clone())], fp32_matmul_prec="highest")
         self.assertEqual(optimizer.eps, 1e-6)
         expected = optimizer.scaled_orthogonalize_fn(matrix)
         for scale in (1e-8, 1e8, 2.0**-80, 2.0**80):
@@ -270,7 +272,7 @@ class AuroraTest(parameterized.TestCase):
         first_row = _gen_row_scaled_matrix((96, 16), self.device)
         second_row = _gen_row_scaled_matrix((96, 16), self.device) * 1e-8
         batch = torch.stack([first_row, second_row, torch.zeros_like(first_row)])
-        optimizer = Aurora([torch.nn.Parameter(first_row.clone())], fp32_matmul_prec="highest", eps=0.25)
+        optimizer = RowNormedMuon([torch.nn.Parameter(first_row.clone())], fp32_matmul_prec="highest", eps=0.25)
         actual = optimizer.scaled_orthogonalize_fn(batch)
         expected = torch.stack([optimizer.scaled_orthogonalize_fn(matrix) for matrix in batch])
         self.assertTrue(torch.isfinite(actual).all())
@@ -286,7 +288,7 @@ class AuroraTest(parameterized.TestCase):
         source.step()
         state_dict_muon = copy.deepcopy(source.state_dict())
         resumed_parameter = torch.nn.Parameter(parameter.detach().clone())
-        resumed = Aurora([resumed_parameter], **optimizer_kwargs)
+        resumed = RowNormedMuon([resumed_parameter], **optimizer_kwargs)
         resumed.load_state_dict(state_dict_muon)
         gradient = matrix.roll(1, dims=0)
         buffer = source.state[parameter]["momentum_buffer"].clone().lerp_(gradient, 0.1)
@@ -299,17 +301,17 @@ class AuroraTest(parameterized.TestCase):
         assert_equal(resumed.state[resumed_parameter]["momentum_buffer"], buffer)
         self.assertEqual(set(resumed.state[resumed_parameter]), {"momentum_buffer"})
 
-    @parameterized.parameters("aurora", "gate_value")
+    @parameterized.parameters("aurora", "sparrow")
     def test_resume_with_same_policy_matches_uninterrupted_training(self, policy) -> None:
         grad = _gen_row_scaled_matrix((32, 8), self.device)
         parameter = torch.nn.Parameter(torch.zeros_like(grad))
         kwargs = dict(row_policy=policy, fp32_matmul_prec="highest")
-        optimizer = Aurora([parameter], **kwargs)
+        optimizer = RowNormedMuon([parameter], **kwargs)
         parameter.grad = grad.clone()
         optimizer.step()
 
         restored = torch.nn.Parameter(parameter.detach().clone())
-        resumed = Aurora([restored], **kwargs)
+        resumed = RowNormedMuon([restored], **kwargs)
         resumed.load_state_dict(copy.deepcopy(optimizer.state_dict()))
         for p, opt in ((parameter, optimizer), (restored, resumed)):
             p.grad = grad.roll(1, dims=0)
@@ -336,7 +338,7 @@ class AuroraTest(parameterized.TestCase):
     def test_rejects_invalid_numerical_configuration(self, kwargs) -> None:
         parameter = torch.nn.Parameter(torch.zeros((4, 2), device=self.device))
         with self.assertRaises(ValueError):
-            Aurora([parameter], **kwargs)
+            RowNormedMuon([parameter], **kwargs)
 
 
 if __name__ == "__main__":

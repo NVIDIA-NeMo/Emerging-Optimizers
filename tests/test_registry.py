@@ -36,7 +36,14 @@ def setUpModule() -> None:
             torch.cuda.manual_seed_all(FLAGS.seed)
 
 
-from emerging_optimizers.orthogonalized_optimizers import adaptive_muon, mop, muon, muon_hyperball, scion
+from emerging_optimizers.orthogonalized_optimizers import (
+    adaptive_muon,
+    mop,
+    muon,
+    muon_hyperball,
+    row_normed_muon,
+    scion,
+)
 
 
 class TestRegistry(parameterized.TestCase):
@@ -57,6 +64,7 @@ class TestRegistry(parameterized.TestCase):
 
     @parameterized.parameters(
         ("muon", muon.Muon),
+        ("row_normed_muon", row_normed_muon.RowNormedMuon),
         ("mop", mop.MOP),
         ("adaptive_muon", adaptive_muon.AdaptiveMuon),
         ("psgd_pro", psgd.PSGDPro),
@@ -68,6 +76,14 @@ class TestRegistry(parameterized.TestCase):
     def test_get_optimizer(self, opt_name, expected_opt_cls):
         opt_cls = registry.get_optimizer_cls(opt_name)
         self.assertIs(opt_cls, expected_opt_cls)
+
+    def test_row_normed_muon_legacy_name(self):
+        from emerging_optimizers.orthogonalized_optimizers import Aurora
+        from emerging_optimizers.orthogonalized_optimizers.aurora import Aurora as LegacyAurora
+
+        self.assertIs(Aurora, row_normed_muon.RowNormedMuon)
+        self.assertIs(LegacyAurora, row_normed_muon.RowNormedMuon)
+        self.assertIs(registry.get_optimizer_cls("aurora"), row_normed_muon.RowNormedMuon)
 
     def test_raise_error_for_unknown_optimizer(self):
         with self.assertRaisesRegex(ValueError, "not found in the registry"):
