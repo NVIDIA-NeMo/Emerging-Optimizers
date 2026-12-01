@@ -25,9 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  id-token: write
   contents: read
-  statuses: write
 
 jobs:
   ephemeral-runner-routing:
@@ -75,6 +73,8 @@ jobs:
         || needs.pre-flight.outputs.force_run_all == 'true'
       )
       && !cancelled()
+    permissions:
+      contents: read
     steps:
       - name: Get PR info
         id: get-pr-info
@@ -86,9 +86,10 @@ jobs:
         id: sha
         env:
           IS_PR: ${{ startsWith(github.ref, 'refs/heads/pull-request/') }}
+          MERGE_COMMIT_SHA: ${{ fromJSON(steps.get-pr-info.outputs.pr-info || '{}').merge_commit_sha }}
         run: |
           if [[ "$IS_PR" == "true" ]]; then
-            SHA=${{ fromJSON(steps.get-pr-info.outputs.pr-info || '{}').merge_commit_sha }}
+            SHA="$MERGE_COMMIT_SHA"
           else
             SHA=${GITHUB_SHA}
           fi
@@ -99,6 +100,7 @@ jobs:
         with:
           submodules: recursive
           ref: ${{ steps.sha.outputs.main }}
+          persist-credentials: false
 
       - name: Install GH CLI
         shell: bash
@@ -113,6 +115,7 @@ jobs:
         id: cache_from
         env:
           GH_TOKEN: ${{ github.token }}
+          REGISTRY: ${{ needs.pre-flight.outputs.registry }}
         run: |
           LAST_PRS=$(gh api graphql -f query='
             query {
@@ -124,7 +127,7 @@ jobs:
                 }
               }
             }' | jq -r '.data.repository.pullRequests.nodes[].number' | while read -r number; do
-              echo "type=registry,ref=${{ needs.pre-flight.outputs.registry }}/emerging-optimizers:$number-buildcache,mode=max"
+              echo "type=registry,ref=${REGISTRY}/emerging-optimizers:$number-buildcache,mode=max"
             done)
 
           echo "LAST_PRS<<EOF" | tee -a $GITHUB_OUTPUT
@@ -137,10 +140,14 @@ jobs:
       - name: Compute cache keys
         id: cache_keys
         shell: bash
+        env:
+          PR_NUMBER: ${{ fromJSON(steps.get-pr-info.outputs.pr-info || '{}').number }}
+          REF_NAME: ${{ github.ref_name }}
+          REF: ${{ github.ref }}
+          REGISTRY: ${{ needs.pre-flight.outputs.registry }}
         run: |
-          PR_NUMBER="${{ fromJSON(steps.get-pr-info.outputs.pr-info || '{}').number }}"
-          BRANCH_SANITIZED=$(echo "${{ github.ref_name }}" | tr '/' '-' | tr -cd '[:alnum:]._-')
-          if [[ "${{ github.ref }}" == "refs/heads/main" ]]; then
+          BRANCH_SANITIZED=$(echo "$REF_NAME" | tr '/' '-' | tr -cd '[:alnum:]._-')
+          if [[ "$REF" == "refs/heads/main" ]]; then
             KEY="main"
           elif [[ -n "$PR_NUMBER" ]]; then
             KEY="$PR_NUMBER"
@@ -148,7 +155,7 @@ jobs:
             KEY="$BRANCH_SANITIZED"
           fi
           echo "key=$KEY" | tee -a "$GITHUB_OUTPUT"
-          echo "cache-to=type=registry,ref=${{ needs.pre-flight.outputs.registry }}/emerging-optimizers:${KEY}-buildcache,mode=max" | tee -a "$GITHUB_OUTPUT"
+          echo "cache-to=type=registry,ref=${REGISTRY}/emerging-optimizers:${KEY}-buildcache,mode=max" | tee -a "$GITHUB_OUTPUT"
 
       - name: Build and push
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
@@ -191,9 +198,13 @@ jobs:
         || needs.pre-flight.outputs.force_run_all == 'true'
       )
       && !cancelled()
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - name: main
         uses: ./.github/actions/test-template
         with:
@@ -226,9 +237,13 @@ jobs:
         || needs.pre-flight.outputs.force_run_all == 'true'
       )
       && !cancelled()
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - name: main
         uses: ./.github/actions/test-template
         with:
@@ -304,10 +319,14 @@ jobs:
       )
       && !cancelled()
     runs-on: ubuntu-latest
-    permissions: write-all
+    permissions:
+      actions: read
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Get workflow result
         id: result
@@ -335,6 +354,8 @@ jobs:
 
       - name: Checkout for GH CLI
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Remove label if not cancelled
         if: |
@@ -407,18 +428,13 @@ jobs:
       )
       && needs.pre-flight.outputs.is_ci_workload == 'false'
       && !cancelled()
+    permissions:
+      statuses: write
     steps:
-      - name: Generate GitHub App token
-        id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          app-id: ${{ vars.BOT_ID }}
-          private-key: ${{ secrets.BOT_KEY }}
-
       - name: Generate fake coverage report
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
-          github-token: ${{ steps.app-token.outputs.token }}
+          github-token: ${{ github.token }}
           script: |
             await github.rest.repos.createCommitStatus({
               owner: context.repo.owner,
@@ -441,6 +457,8 @@ jobs:
     strategy:
       matrix:
         flag: [unit-test]
+    permissions:
+      contents: read
     steps:
       - name: Get PR info
         id: get-pr-info
@@ -449,6 +467,8 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Download coverage reports of current branch
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
