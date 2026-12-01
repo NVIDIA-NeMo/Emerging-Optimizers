@@ -67,6 +67,16 @@ def _reference_aurora_update(
     return update * math.sqrt(matrix.size(-2)) * 0.2
 
 
+def _reference_gate_value(matrix: torch.Tensor) -> torch.Tensor:
+    """Sparrow's default rule on a tall (out, in) matrix with Aurora's polar solver."""
+    rows, cols = matrix.shape
+    s = 0.2 * math.sqrt(rows)
+    r = s * math.sqrt(cols / rows)
+    normalized = r * matrix / matrix.norm(dim=1, keepdim=True).clamp_min(1e-12)
+    update = s * newton_schulz(normalized, steps=8, coefficient_type="polar_express")
+    return update * (r / update.norm(dim=1, keepdim=True).clamp_min(1e-12)).clamp(max=1.0)
+
+
 class AuroraTest(parameterized.TestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -111,6 +121,75 @@ class AuroraTest(parameterized.TestCase):
         aurora = Aurora([torch.nn.Parameter(matrix.clone())], fp32_matmul_prec="highest", num_aurora_steps=4)
         muon = Muon([torch.nn.Parameter(matrix.clone())], fp32_matmul_prec="highest")
         assert_equal(aurora.scaled_orthogonalize_fn(matrix), muon.scaled_orthogonalize_fn(matrix))
+
+    @parameterized.parameters((16, 32), (16, 16))
+    def test_gate_value_square_and_wide_match_muon(self, rows, cols) -> None:
+        matrix = _gen_row_scaled_matrix((rows, cols), self.device)
+        parameter = torch.nn.Parameter(torch.zeros_like(matrix))
+        optimizer = Aurora([parameter], row_policy="gate_value", fp32_matmul_prec="highest")
+        muon = Muon([parameter], fp32_matmul_prec="highest")
+        update = optimizer.orthogonalize(parameter, matrix)
+        optimizer.pre_weight_update_fn_inplace(parameter, update)
+        assert_equal(update, muon.orthogonalize(parameter, matrix))
+
+    def test_batched_gate_value_matches_individual_directions(self) -> None:
+        first = _gen_row_scaled_matrix((32, 8), self.device)
+        first[16:] = 0  # Concentrate the polar direction on half the rows so clipping is active.
+        batch = torch.stack([first, first * 1e-14, torch.zeros_like(first)])
+        parameter = torch.nn.Parameter(first.clone())
+        optimizer = Aurora([parameter], row_policy="gate_value", fp32_matmul_prec="highest")
+        actual = optimizer.scaled_orthogonalize_fn(batch)
+        radius = 0.2 * math.sqrt(first.size(-1))
+        self.assertGreater(actual[0].norm(dim=-1).max().item(), radius)
+        optimizer.pre_weight_update_fn_inplace(parameter, actual)
+        assert_equal(parameter, first)
+        expected = torch.stack([_reference_gate_value(matrix) for matrix in batch])
+        torch.testing.assert_close(actual, expected, atol=1e-6, rtol=2e-5)
+        assert_equal(actual[-1], torch.zeros_like(first))
+
+    @parameterized.parameters("aurora", "gate_value")
+    def test_gate_value_param_group_and_hook_observe_reference_update(self, default_policy) -> None:
+        gradient = torch.tensor(
+            [[0.0, 0.0], [1e-13, 0.0], [0.0, 32.0], [1.0, 1.0], [0.1, 0.0], [4.0, 0.0]],
+            device=self.device,
+        )
+        parameters = [torch.nn.Parameter(torch.ones_like(gradient)) for _ in range(2)]
+        override = "gate_value" if default_policy == "aurora" else "aurora"
+        groups = [{"params": [parameters[0]]}, {"params": [parameters[1]], "row_policy": override}]
+        observed = []
+
+        class CaptureDirection:
+            def pre_weight_update_inplace(self, p: torch.Tensor, update: torch.Tensor) -> torch.Tensor:
+                observed.append(update.clone())
+                return p.clone()
+
+            def post_weight_update_inplace(self, p: torch.Tensor, pre_update_state: torch.Tensor) -> None:
+                torch.testing.assert_close((pre_update_state - p) / lr, observed[-1], atol=1e-6, rtol=2e-5)
+
+        lr, decay, momentum = 0.125, 0.25, 0.75
+        optimizer = Aurora(
+            groups,
+            row_policy=default_policy,
+            lr=lr,
+            weight_decay=decay,
+            momentum=momentum,
+            fp32_matmul_prec="highest",
+            weight_update_hook=CaptureDirection(),
+        )
+        buffer = torch.zeros_like(gradient)
+        for grad in (gradient, gradient.roll(1, dims=0)):
+            buffer.lerp_(grad, 1 - momentum)
+            before = [p.detach().clone() for p in parameters]
+            for p in parameters:
+                p.grad = grad.clone()
+            observed.clear()
+            optimizer.step()
+            for p, old, actual, policy in zip(parameters, before, observed, (default_policy, override), strict=True):
+                reference = _reference_gate_value if policy == "gate_value" else _reference_aurora_update
+                direction = reference(buffer)
+                torch.testing.assert_close(actual, direction, atol=1e-6, rtol=2e-5)
+                torch.testing.assert_close(p, old * (1 - lr * decay) - lr * direction)
+                assert_equal(optimizer.state[p]["momentum_buffer"], buffer)
 
     @parameterized.parameters(1e-6, torch.finfo(torch.float32).tiny)
     def test_zero_rows_stay_zero_with_repeated_refinement(self, eps) -> None:
@@ -198,6 +277,23 @@ class AuroraTest(parameterized.TestCase):
         assert_equal(resumed.state[resumed_parameter]["momentum_buffer"], buffer)
         self.assertEqual(set(resumed.state[resumed_parameter]), {"momentum_buffer"})
 
+    @parameterized.named_parameters(("legacy", True), ("policy_aware", False))
+    def test_restore_row_policy_for_mixed_groups(self, legacy) -> None:
+        p, q = [torch.nn.Parameter(torch.zeros(4, 2, device=self.device)) for _ in range(2)]
+        source = Aurora([{"params": [p], "row_policy": "gate_value"}, {"params": [q]}])
+        saved = source.state_dict()
+        if legacy:
+            for group in saved["param_groups"]:
+                del group["row_policy"]
+        resumed = Aurora([{"params": [p]}, {"params": [q], "row_policy": "gate_value"}])
+        resumed.load_state_dict(saved)
+        expected = ["aurora", "gate_value"] if legacy else ["gate_value", "aurora"]
+        self.assertEqual([group["row_policy"] for group in resumed.param_groups], expected)
+        for param, policy in zip((p, q), expected, strict=True):
+            update = torch.ones_like(param)
+            resumed.pre_weight_update_fn_inplace(param, update)
+            torch.testing.assert_close(update, torch.full_like(param, 0.2 if policy == "gate_value" else 1.0))
+
     @parameterized.named_parameters(
         ("no_outer_steps", {"num_aurora_steps": 0}),
         ("fractional_outer_steps", {"num_aurora_steps": 1.5}),
@@ -207,6 +303,7 @@ class AuroraTest(parameterized.TestCase):
         ("subnormal_floor", {"eps": 1e-40}),
         ("overflowing_floor", {"eps": 1e40}),
         ("nonfinite_floor", {"eps": float("nan")}),
+        ("unknown_row_policy", {"row_policy": "invalid"}),
     )
     def test_rejects_invalid_numerical_configuration(self, kwargs) -> None:
         parameter = torch.nn.Parameter(torch.zeros((4, 2), device=self.device))

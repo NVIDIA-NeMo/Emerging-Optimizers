@@ -108,6 +108,26 @@ of the momentum. The scaled orthogonalization callback also accepts batches of
 matrices, computing each matrix's floor independently; the base optimizer still
 expects 2D parameters. All-zero matrices produce a finite zero update.
 
+For a squared-ReLU MLP, select Sparrow's `gate_value` rule on the first projection
+by passing its weights to `Aurora`. In a mixture of experts, this can be just
+the routed experts' FC1 weights. Other weights can stay with their existing optimizer.
+
+```python
+fc1_optimizer = Aurora(routed_fc1_weights, row_policy="gate_value", num_ns_steps=16)
+```
+
+For a tall weight stored as `[out, in]`, let $s = 0.2\sqrt{\mathrm{out}}$ and
+$r = s\sqrt{\mathrm{in}/\mathrm{out}}$. The rule normalizes each momentum row
+to radius $r$, computes one scaled Polar Express solve, then clips each update
+row to radius $r$ before applying the learning rate. The scaled polar direction
+comes from `orthogonalize`. The final clip runs in `pre_weight_update_fn_inplace`,
+so user-supplied weight-update hooks see the clipped direction. Square and wide matrices
+use the same scaled polar update as Muon. The rule uses Sparrow's default
+$\rho=0$ and an absolute norm floor of $10^{-12}$. To combine this with Aurora
+refinement in one optimizer, set `row_policy` separately on each parameter group.
+[Sparrow, equation (16)](https://arxiv.org/html/2611.31513v1#S5) ·
+[Reference implementation](https://github.com/tmpethick/sparrow/blob/66384cb236840e64d9ad50552c6cf593064f5e10/sparrow_torch.py#L149-L176)
+
 `sinkhorn_balance` transforms tall, dense token-by-feature updates such as those for embedding tables,
 Engram tables, and language-model prediction heads. It alternates row and column L2 normalization, then
 applies the $\sqrt{n}$ scale that converts unit row L2 norm to unit row-wise RMS. The function is stateless:
