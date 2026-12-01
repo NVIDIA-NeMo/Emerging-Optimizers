@@ -40,7 +40,7 @@
 
 import inspect
 import math
-from typing import Any, Literal, override
+from typing import Literal, override
 
 import torch
 from torch.optim.optimizer import ParamsT
@@ -126,11 +126,11 @@ class Aurora(OrthogonalizedOptimizer[HookStateT]):
         eps: Relative row L2 norm floor; defaults to ``1e-6``. Each balancing stage floors
             row norms at ``eps * mean(row_norms)`` for that matrix. Must be finite and in
             the normal FP32 range. Exact zero rows and all-zero matrices remain zero.
-        row_policy: Row update rule for tall matrices. The default ``"aurora"`` uses diagonal refinement.
+        row_policy: Row update rule for all tall matrices in this optimizer. The default ``"aurora"``
+            uses diagonal refinement.
             Sparrow's ``"gate_value"`` normalizes momentum rows, runs one polar solve, then clips the
             scaled update rows. It uses Sparrow's shape-dependent row radius and an absolute norm floor.
-            Parameter groups can override this setting. ``num_aurora_steps``, ``aurora_beta`` and
-            ``eps`` apply only to ``"aurora"``.
+            ``num_aurora_steps``, ``aurora_beta`` and ``eps`` apply only to ``"aurora"``.
         extra_scale_factor: Multiplier on Muon's spectral scale for all updates, including the
             ``"gate_value"`` row radius. Defaults to ``0.2``.
         gate_eps: Absolute row L2 norm floor for both momentum normalization and update clipping
@@ -168,6 +168,8 @@ class Aurora(OrthogonalizedOptimizer[HookStateT]):
             raise ValueError(f"num_aurora_steps must be a positive integer, got {num_aurora_steps}")
         if not 0.0 < aurora_beta <= 1.0:
             raise ValueError(f"aurora_beta must be in (0, 1], got {aurora_beta}")
+        if row_policy not in ("aurora", "gate_value"):
+            raise ValueError(f"Unknown row_policy {row_policy!r}. Expected 'aurora' or 'gate_value'.")
         fp32 = torch.finfo(torch.float32)
         if not math.isfinite(eps) or not fp32.tiny <= eps <= fp32.max:
             raise ValueError(f"eps must be finite and in the normal FP32 range [{fp32.tiny}, {fp32.max}], got {eps}")
@@ -180,15 +182,14 @@ class Aurora(OrthogonalizedOptimizer[HookStateT]):
         self._num_aurora_steps = num_aurora_steps
         self._aurora_beta = aurora_beta
         self._eps = eps
+        self._row_policy = row_policy
         self._extra_scale_factor = extra_scale_factor
         self._gate_eps = gate_eps
-        # The pre-update hook receives the parameter and direction, without group kwargs.
-        self._group_for_param: dict[torch.Tensor, dict] = {}
 
         def polar(matrix: torch.Tensor) -> torch.Tensor:
             return muon_utils.newton_schulz(matrix, steps=num_ns_steps, coefficient_type="polar_express")
 
-        def scaled_orthogonalize_fn(momentum: torch.Tensor, *, row_policy: RowPolicyT = row_policy) -> torch.Tensor:
+        def scaled_orthogonalize_fn(momentum: torch.Tensor) -> torch.Tensor:
             rows, cols = momentum.shape[-2:]
             scale = get_muon_scale_factor(rows, cols)
             if rows <= cols:
@@ -215,43 +216,13 @@ class Aurora(OrthogonalizedOptimizer[HookStateT]):
             fp32_matmul_prec=fp32_matmul_prec,
             scaled_orthogonalize_fn=scaled_orthogonalize_fn,
             weight_update_hook=weight_update_hook,
-            row_policy=row_policy,
         )
-
-    @override
-    def add_param_group(self, param_group: dict) -> None:
-        policy = param_group.get("row_policy", self.defaults["row_policy"])
-        if policy not in ("aurora", "gate_value"):
-            raise ValueError(f"Unknown row_policy {policy!r}. Expected 'aurora' or 'gate_value'.")
-        super().add_param_group(param_group)
-        group = self.param_groups[-1]
-        self._group_for_param.update((p, group) for p in group["params"])
-
-    @override
-    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
-        # Muon and older Aurora checkpoints omit the policy. Keep the caller's
-        # choice for each group when transferring their momentum buffers.
-        policies = [group["row_policy"] for group in self.param_groups]
-        super().load_state_dict(state_dict)
-        self._group_for_param.clear()
-        for group, policy in zip(self.param_groups, policies, strict=True):
-            group.setdefault("row_policy", policy)
-            self._group_for_param.update((p, group) for p in group["params"])
-
-    @override
-    def orthogonalize(self, p: torch.Tensor, grad: torch.Tensor, **kwargs: Any) -> torch.Tensor:
-        policy = kwargs.get("row_policy", self._group_for_param.get(p, self.defaults)["row_policy"])
-        if policy == self.defaults["row_policy"]:
-            return super().orthogonalize(p, grad, **kwargs)
-        if grad.ndim != 2:
-            raise ValueError("Only 2D parameters are supported.")
-        return self.scaled_orthogonalize_fn(grad, row_policy=policy)
 
     @override
     def pre_weight_update_fn_inplace(self, p: torch.Tensor, update: torch.Tensor) -> None:
         """Clip tall gate/value update rows before the base optimizer applies the learning rate."""
         rows, cols = update.shape[-2:]
-        if rows > cols and self._group_for_param.get(p, self.defaults)["row_policy"] == "gate_value":
+        if self._row_policy == "gate_value" and rows > cols:
             radius = _gate_row_radius(rows, cols, extra_scale_factor=self.extra_scale_factor)
             _clip_gate_rows_inplace(update, radius, eps=self.gate_eps)
 
@@ -270,6 +241,10 @@ class Aurora(OrthogonalizedOptimizer[HookStateT]):
     @property
     def eps(self) -> float:
         return self._eps
+
+    @property
+    def row_policy(self) -> RowPolicyT:
+        return self._row_policy
 
     @property
     def extra_scale_factor(self) -> float:

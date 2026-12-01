@@ -108,15 +108,27 @@ of the momentum. The scaled orthogonalization callback also accepts batches of
 matrices, computing each matrix's floor independently; the base optimizer still
 expects 2D parameters. All-zero matrices produce a finite zero update.
 
-For a squared-ReLU MLP, select Sparrow's `gate_value` rule on the first projection
-by passing its weights to `Aurora`. In a mixture of experts, this can be just
-the routed experts' FC1 weights. Other weights can stay with their existing optimizer.
+For a squared-ReLU MoE, assign routed experts' FC1 weights to a dedicated
+`Aurora` instance at optimizer setup. Each instance uses one `row_policy`.
+For example, given the routed experts across all MoE layers and the full list
+of matrices normally assigned to Muon, partition those matrices once:
 
 ```python
+routed_fc1_weights = [expert.fc1.weight for expert in routed_experts]
+fc1_ids = {id(weight) for weight in routed_fc1_weights}
+other_muon_weights = [weight for weight in muon_weights if id(weight) not in fc1_ids]
+
+shared_muon_settings = dict(num_ns_steps=16, extra_scale_factor=0.2)
 fc1_optimizer = Aurora(
-    routed_fc1_weights, row_policy="gate_value", num_ns_steps=16, extra_scale_factor=0.2, gate_eps=1e-12
+    routed_fc1_weights, row_policy="gate_value", gate_eps=1e-12, **shared_muon_settings
 )
+other_optimizer = Muon(other_muon_weights, **shared_muon_settings)
 ```
+
+Use the same learning rate, weight decay, `num_ns_steps` and
+`extra_scale_factor` in `shared_muon_settings` to compare the two update rules.
+On resume, construct the same optimizers with the same parameter order and
+load each optimizer's state dictionary.
 
 For a tall weight stored as `[out, in]`, let $s = c\sqrt{\mathrm{out}}$, where
 $c$ is `extra_scale_factor` (default `0.2`), and let
@@ -128,7 +140,6 @@ so user-supplied weight-update hooks see the clipped direction. Square and wide 
 use the same scaled polar update as Muon. The rule uses Sparrow's default
 $\rho=0$. Both gate/value row operations use `gate_eps` (default `1e-12`) as
 their absolute norm floor. Aurora refinement uses its own relative floor, `eps`.
-To combine both policies in one optimizer, set `row_policy` separately on each parameter group.
 [Sparrow, equation (16)](https://arxiv.org/html/2611.31513v1#S5) ·
 [Reference implementation](https://github.com/tmpethick/sparrow/blob/66384cb236840e64d9ad50552c6cf593064f5e10/sparrow_torch.py#L149-L176)
 
