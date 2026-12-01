@@ -32,7 +32,7 @@ torchrun --nproc_per_node=1 --no-python coverage run -p \
     --xml_output_file="test-results/tests/test_distributed_rekls_cpu_n1.xml" \
     -v -2  || error=1
 
-for test in "tests/test_scalar_optimizers.py" "tests/test_procrustes_step.py"; do
+for test in "tests/test_scalar_optimizers.py" "tests/test_procrustes_step.py" "tests/test_ci_workflow_scripts_cpu.py"; do
     report_name="test-results/${test}.xml"
     coverage run -p --source=emerging_optimizers $test --device=cpu  -v -2 --xml_output_file="$report_name" || error=1
 done

@@ -56,19 +56,28 @@ runs:
 
     - name: Docker pull image
       shell: bash
+      env:
+        CONTAINER_IMAGE: ${{ inputs.container-image }}
       run: |
-        docker pull ${{ inputs.container-image }}
+        docker pull "$CONTAINER_IMAGE"
 
     - name: Checkout repository
       uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       with:
         path: Emerging-Optimizers
+        persist-credentials: false
 
     - name: Start container
       shell: bash
+      env:
+        CPU_ONLY: ${{ inputs.cpu-only }}
+        TEST_DATA_PATH: ${{ inputs.test-data-path }}
+        CONTAINER_IMAGE: ${{ inputs.container-image }}
+        TIMEOUT_MINUTES: ${{ inputs.timeout }}
       run: |
+        [[ "$TIMEOUT_MINUTES" =~ ^[0-9]+$ ]] || { echo "::error::timeout must be an integer"; exit 1; }
         ARG=("")
-        if [[ "${{ inputs.cpu-only }}" == "false" ]]; then
+        if [[ "$CPU_ONLY" == "false" ]]; then
           ARG=("--runtime=nvidia --gpus all")
         fi
 
@@ -84,9 +93,9 @@ runs:
           --env HF_HOME=/home/TestData/HF_HOME \
           --env RUN_ID=${{ github.run_id }} \
           --volume $(pwd)/Emerging-Optimizers:/workspace \
-          --volume ${{ inputs.test-data-path }}:/home/TestData \
-          ${{ inputs.container-image }} \
-          bash -c "sleep $(( ${{ inputs.timeout }} * 60 + 60))"
+          --volume $(printf '%q' "$TEST_DATA_PATH"):/home/TestData \
+          $(printf '%q' "$CONTAINER_IMAGE") \
+          bash -c "sleep $(( ${TIMEOUT_MINUTES} * 60 + 60))"
         RUN_TEST_EOF
         )
 
@@ -96,8 +105,14 @@ runs:
     - name: Create run-script
       id: create
       shell: bash
+      env:
+        IS_UNIT_TEST: ${{ inputs.is_unit_test }}
+        SCRIPT: ${{ inputs.script }}
+        TIMEOUT_MINUTES: ${{ inputs.timeout }}
       run: |
-        COVERAGE_PREFIX=$([[ "${{ inputs.is_unit_test }}" == "true" ]] && echo "unit-test" || echo "e2e")
+        [[ "$TIMEOUT_MINUTES" =~ ^[0-9]+$ ]] || { echo "::error::timeout must be an integer"; exit 1; }
+        SCRIPT_ARG=$(printf '%q' "$SCRIPT" | sed "s/'/'\\\\''/g")
+        COVERAGE_PREFIX=$([[ "$IS_UNIT_TEST" == "true" ]] && echo "unit-test" || echo "e2e")
         echo "coverage-prefix=$COVERAGE_PREFIX" | tee -a "$GITHUB_OUTPUT"
 
         cmd=$(cat <<RUN_TEST_EOF
@@ -108,14 +123,14 @@ runs:
 
           docker exec -t nemo_container_${{ github.run_id }} bash -c '\
             uv pip install --no-deps -e . && \
-            bash tests/${{ inputs.is_unit_test == 'true' && 'ci' }}/${{ inputs.script }}.sh && \
+            bash tests/${{ inputs.is_unit_test == 'true' && 'ci' }}/${SCRIPT_ARG}.sh && \
             echo "Finished successfully." || echo "Did not finish."'
         ) 2>&1 | tee err.log
 
         RUN_TEST_EOF
         )
 
-        echo "timeout_in_seconds=$(( ${{ inputs.timeout }} * 60 ))" | tee -a "$GITHUB_OUTPUT"
+        echo "timeout_in_seconds=$(( ${TIMEOUT_MINUTES} * 60 ))" | tee -a "$GITHUB_OUTPUT"
         echo "$cmd" | tee "job.sh"
 
     - name: Run main script
@@ -131,6 +146,9 @@ runs:
     - name: Check result
       id: check
       shell: bash
+      env:
+        COVERAGE_PREFIX: ${{ steps.create.outputs.coverage-prefix }}
+        IS_OPTIONAL: ${{ inputs.is_optional }}
       run: |
         docker exec nemo_container_${{ github.run_id }} coverage combine || true
         docker exec nemo_container_${{ github.run_id }} coverage xml
@@ -138,12 +156,12 @@ runs:
         docker cp nemo_container_${{ github.run_id }}:/workspace/coverage.xml coverage.xml
         docker cp nemo_container_${{ github.run_id }}:/workspace/test-results ./test-results || true
 
-        coverage_report=coverage-${{ steps.create.outputs.coverage-prefix }}-${{ github.run_id }}-$(uuidgen)
+        coverage_report=coverage-${COVERAGE_PREFIX}-${{ github.run_id }}-$(uuidgen)
         echo "coverage_report=$coverage_report" >> "$GITHUB_OUTPUT"
 
         IS_SUCCESS=$(tail -n 1 err.log | grep -q "Finished successfully." && echo "true" || echo "false")
 
-        if [[ "$IS_SUCCESS" == "false" && "{% raw %}${{ inputs.is_optional }}" == "true" ]]; then
+        if [[ "$IS_SUCCESS" == "false" && "{% raw %}${IS_OPTIONAL}" == "true" ]]; then
           echo "::warning:: Test failed, but displayed as successful because it is marked as optional."
           IS_SUCCESS=true
         fi
