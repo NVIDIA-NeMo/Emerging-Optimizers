@@ -47,7 +47,7 @@ def _gen_row_scaled_matrix(shape: tuple[int, int], device: str) -> torch.Tensor:
 
 
 def _reference_aurora_update(
-    matrix: torch.Tensor, *, iterations: int = 2, beta: float = 0.5, eps: float = 1e-6
+    matrix: torch.Tensor, *, iterations: int = 2, beta: float = 0.5, eps: float = 1e-6, extra_scale_factor: float = 0.2
 ) -> torch.Tensor:
     """Independent FP32 reference without the implementation's initial rescaling."""
     matrix = matrix.float()
@@ -64,17 +64,19 @@ def _reference_aurora_update(
             denominator = torch.maximum(row_norm, floor)
             denominator = torch.where((denominator > 0) & (diagonal != 0), denominator, 1.0)
             diagonal = diagonal * (matrix.size(-1) / matrix.size(-2) / denominator.square()).pow(beta)
-    return update * math.sqrt(matrix.size(-2)) * 0.2
+    return update * math.sqrt(matrix.size(-2)) * extra_scale_factor
 
 
-def _reference_gate_value(matrix: torch.Tensor) -> torch.Tensor:
-    """Sparrow's default rule on a tall (out, in) matrix with Aurora's polar solver."""
+def _reference_gate_value(
+    matrix: torch.Tensor, *, extra_scale_factor: float = 0.2, gate_eps: float = 1e-12
+) -> torch.Tensor:
+    """Sparrow's gate/value rule on a tall (out, in) matrix with Aurora's polar solver."""
     rows, cols = matrix.shape
-    s = 0.2 * math.sqrt(rows)
+    s = extra_scale_factor * math.sqrt(rows)
     r = s * math.sqrt(cols / rows)
-    normalized = r * matrix / matrix.norm(dim=1, keepdim=True).clamp_min(1e-12)
+    normalized = r * matrix / matrix.norm(dim=1, keepdim=True).clamp_min(gate_eps)
     update = s * newton_schulz(normalized, steps=8, coefficient_type="polar_express")
-    return update * (r / update.norm(dim=1, keepdim=True).clamp_min(1e-12)).clamp(max=1.0)
+    return update * (r / update.norm(dim=1, keepdim=True).clamp_min(gate_eps)).clamp(max=1.0)
 
 
 class AuroraTest(parameterized.TestCase):
@@ -126,8 +128,8 @@ class AuroraTest(parameterized.TestCase):
     def test_gate_value_square_and_wide_match_muon(self, rows, cols) -> None:
         matrix = _gen_row_scaled_matrix((rows, cols), self.device)
         parameter = torch.nn.Parameter(torch.zeros_like(matrix))
-        optimizer = Aurora([parameter], row_policy="gate_value", fp32_matmul_prec="highest")
-        muon = Muon([parameter], fp32_matmul_prec="highest")
+        optimizer = Aurora([parameter], row_policy="gate_value", extra_scale_factor=0.375, fp32_matmul_prec="highest")
+        muon = Muon([parameter], extra_scale_factor=0.375, fp32_matmul_prec="highest")
         update = optimizer.orthogonalize(parameter, matrix)
         optimizer.pre_weight_update_fn_inplace(parameter, update)
         assert_equal(update, muon.orthogonalize(parameter, matrix))
@@ -146,6 +148,31 @@ class AuroraTest(parameterized.TestCase):
         expected = torch.stack([_reference_gate_value(matrix) for matrix in batch])
         torch.testing.assert_close(actual, expected, atol=1e-6, rtol=2e-5)
         assert_equal(actual[-1], torch.zeros_like(first))
+
+    @parameterized.parameters(0.0, 0.375)
+    def test_custom_scale_and_gate_floor_on_mixed_groups(self, scale) -> None:
+        # The floor exceeds the gate row radius. It affects both small momentum
+        # rows before the polar solve and short update rows at clipping time.
+        floor = 0.75
+        grad = torch.tensor([[0.125, 0.0], [0.0, 8.0], [1.0, 1.0], [4.0, 0.0]], device=self.device)
+        aurora, gate = [torch.nn.Parameter(torch.zeros_like(grad)) for _ in range(2)]
+        optimizer = Aurora(
+            [{"params": [aurora]}, {"params": [gate], "row_policy": "gate_value"}],
+            extra_scale_factor=scale,
+            gate_eps=floor,
+            lr=1.0,
+            momentum=0.0,
+            weight_decay=0.0,
+            fp32_matmul_prec="highest",
+        )
+        aurora.grad = grad.clone()
+        gate.grad = grad.clone()
+        optimizer.step()
+        expected_gate = _reference_gate_value(grad, extra_scale_factor=scale, gate_eps=floor)
+        torch.testing.assert_close(-gate, expected_gate, atol=1e-6, rtol=2e-5)
+        torch.testing.assert_close(
+            -aurora, _reference_aurora_update(grad, extra_scale_factor=scale), atol=1e-6, rtol=2e-5
+        )
 
     @parameterized.parameters("aurora", "gate_value")
     def test_gate_value_param_group_and_hook_observe_reference_update(self, default_policy) -> None:
@@ -303,6 +330,11 @@ class AuroraTest(parameterized.TestCase):
         ("subnormal_floor", {"eps": 1e-40}),
         ("overflowing_floor", {"eps": 1e40}),
         ("nonfinite_floor", {"eps": float("nan")}),
+        ("zero_gate_floor", {"gate_eps": 0.0}),
+        ("subnormal_gate_floor", {"gate_eps": 1e-40}),
+        ("nonfinite_gate_floor", {"gate_eps": float("nan")}),
+        ("negative_scale", {"extra_scale_factor": -0.1}),
+        ("nonfinite_scale", {"extra_scale_factor": float("inf")}),
         ("unknown_row_policy", {"row_policy": "invalid"}),
     )
     def test_rejects_invalid_numerical_configuration(self, kwargs) -> None:

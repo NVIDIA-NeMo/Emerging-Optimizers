@@ -113,18 +113,22 @@ by passing its weights to `Aurora`. In a mixture of experts, this can be just
 the routed experts' FC1 weights. Other weights can stay with their existing optimizer.
 
 ```python
-fc1_optimizer = Aurora(routed_fc1_weights, row_policy="gate_value", num_ns_steps=16)
+fc1_optimizer = Aurora(
+    routed_fc1_weights, row_policy="gate_value", num_ns_steps=16, extra_scale_factor=0.2, gate_eps=1e-12
+)
 ```
 
-For a tall weight stored as `[out, in]`, let $s = 0.2\sqrt{\mathrm{out}}$ and
+For a tall weight stored as `[out, in]`, let $s = c\sqrt{\mathrm{out}}$, where
+$c$ is `extra_scale_factor` (default `0.2`), and let
 $r = s\sqrt{\mathrm{in}/\mathrm{out}}$. The rule normalizes each momentum row
 to radius $r$, computes one scaled Polar Express solve, then clips each update
 row to radius $r$ before applying the learning rate. The scaled polar direction
 comes from `orthogonalize`. The final clip runs in `pre_weight_update_fn_inplace`,
 so user-supplied weight-update hooks see the clipped direction. Square and wide matrices
 use the same scaled polar update as Muon. The rule uses Sparrow's default
-$\rho=0$ and an absolute norm floor of $10^{-12}$. To combine this with Aurora
-refinement in one optimizer, set `row_policy` separately on each parameter group.
+$\rho=0$. Both gate/value row operations use `gate_eps` (default `1e-12`) as
+their absolute norm floor. Aurora refinement uses its own relative floor, `eps`.
+To combine both policies in one optimizer, set `row_policy` separately on each parameter group.
 [Sparrow, equation (16)](https://arxiv.org/html/2611.31513v1#S5) ·
 [Reference implementation](https://github.com/tmpethick/sparrow/blob/66384cb236840e64d9ad50552c6cf593064f5e10/sparrow_torch.py#L149-L176)
 
