@@ -15,6 +15,8 @@
 import torch
 from torch import Tensor
 
+from emerging_optimizers import utils
+
 
 __all__ = ["mat_4th_root_inv_via_scaled_cans", "mat_root_inv_via_scaled_cans"]
 
@@ -70,7 +72,7 @@ def mat_root_inv_via_scaled_cans(
         raise TypeError(f"x must be a square matrix or batch of square matrices, got shape {tuple(x.shape)}")
     if x.dtype != torch.float32:
         raise TypeError(f"x must be in float32, got {x.dtype}")
-    if torch.get_float32_matmul_precision() == "medium":
+    if utils.get_fp32_matmul_precision() == "medium":
         raise RuntimeError("`medium` (bf16 compute) is insufficient for CANS, use `high` or `highest`")
 
     is_batched = x.dim() == 3
@@ -147,7 +149,7 @@ def mat_4th_root_inv_via_scaled_cans(
         raise TypeError(f"x must be a square matrix or batch of square matrices, got shape {tuple(x.shape)}")
     if x.dtype != torch.float32:
         raise TypeError(f"x must be in float32, got {x.dtype}")
-    if torch.get_float32_matmul_precision() == "medium":
+    if utils.get_fp32_matmul_precision() == "medium":
         raise RuntimeError("`medium` (bf16 compute) is insufficient for CANS, use `high` or `highest`")
 
     is_batched = x.dim() == 3

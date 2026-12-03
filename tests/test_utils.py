@@ -12,13 +12,14 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import os
 from unittest import mock
 
 import torch
 from absl import flags, logging
 from absl.testing import absltest
 
-from emerging_optimizers.utils import get_pg_rank, get_pg_size
+from emerging_optimizers.utils import fp32_matmul_precision, get_fp32_matmul_precision, get_pg_rank, get_pg_size
 
 
 flags.DEFINE_enum("device", "cpu", ["cpu", "cuda"], "Device to run tests on")
@@ -64,6 +65,52 @@ class GetPgSizeRankTest(absltest.TestCase):
             self.assertEqual(get_pg_rank(self.group), 3)
         self.group.size.assert_called_once_with()
         self.group.rank.assert_called_once_with()
+
+
+class Fp32MatmulPrecisionTest(absltest.TestCase):
+    def test_tracks_nested_scopes_and_restores_on_error(self) -> None:
+        orig_prec = torch.get_float32_matmul_precision()
+        self.addCleanup(torch.set_float32_matmul_precision, orig_prec)
+
+        with fp32_matmul_precision("high"):
+            self.assertEqual(get_fp32_matmul_precision(), "high")
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                with fp32_matmul_precision("medium"):
+                    self.assertEqual(get_fp32_matmul_precision(), "medium")
+                    raise RuntimeError("boom")
+            self.assertEqual(get_fp32_matmul_precision(), "high")
+
+        self.assertEqual(get_fp32_matmul_precision(), orig_prec)
+        self.assertEqual(torch.get_float32_matmul_precision(), orig_prec)
+
+    def test_is_compiling_skips_torch_global_mutation(self) -> None:
+        with mock.patch("torch.compiler.is_compiling", return_value=True):
+            self.assertEqual(get_fp32_matmul_precision(), "highest")
+            with (
+                mock.patch("torch.get_float32_matmul_precision") as mock_get,
+                mock.patch("torch.set_float32_matmul_precision") as mock_set,
+            ):
+                with fp32_matmul_precision("medium"):
+                    self.assertEqual(get_fp32_matmul_precision(), "medium")
+                mock_get.assert_not_called()
+                mock_set.assert_not_called()
+
+    @absltest.skipIf(os.environ.get("TORCH_COMPILE_DISABLE") == "1", "Requires torch.compile enabled.")
+    def test_fullgraph_compile_without_graph_breaks(self) -> None:
+        def fn(x: torch.Tensor) -> tuple[torch.Tensor, str]:
+            with fp32_matmul_precision("medium"):
+                prec = get_fp32_matmul_precision()
+                return x + 1.0, prec
+
+        torch._dynamo.reset()
+        explanation = torch._dynamo.explain(fn)(torch.ones(2, 2))
+        self.assertEqual(explanation.graph_count, 1)
+        self.assertEqual(explanation.break_reasons, [])
+
+        torch._dynamo.reset()
+        out, prec = torch.compile(fn, fullgraph=True)(torch.ones(2, 2))
+        self.assertEqual(prec, "medium")
+        torch.testing.assert_close(out, torch.full((2, 2), 2.0))
 
 
 if __name__ == "__main__":

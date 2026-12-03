@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import math
+import os
 
 import torch
 from absl import flags, logging, testing
@@ -262,6 +263,23 @@ class ProcrustesStepTest(parameterized.TestCase):
         Q = torch.randn(3, 3, device=self.device, dtype=torch.float32)
         with self.assertRaisesRegex(ValueError, "order must be 2 or 3.*4"):
             procrustes_step(Q, order=4)
+
+    @testing.absltest.skipIf(os.environ.get("TORCH_COMPILE_DISABLE") == "1", "Requires torch.compile enabled.")
+    @parameterized.parameters(2, 3)
+    def test_procrustes_step_compiles_fullgraph(self, order: int) -> None:
+        Q = torch.randn(8, 8, device=self.device, dtype=torch.float32)
+
+        def fn(mat: torch.Tensor) -> torch.Tensor:
+            return procrustes_step(mat, max_step_size=0.125, order=order)
+
+        torch._dynamo.reset()
+        explanation = torch._dynamo.explain(fn)(Q)
+        self.assertEqual(explanation.graph_count, 1)
+        self.assertEqual(explanation.break_reasons, [])
+
+        torch._dynamo.reset()
+        out = torch.compile(fn, fullgraph=True)(Q)
+        self.assertTrue(torch.isfinite(out).all())
 
 
 if __name__ == "__main__":

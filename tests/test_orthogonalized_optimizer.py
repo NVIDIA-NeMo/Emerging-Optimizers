@@ -12,6 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import os
 from unittest.mock import patch
 
 import torch
@@ -344,6 +345,34 @@ class MuonTest(parameterized.TestCase):
         """Test that get_muon_scale_factor raises ValueError for invalid mode."""
         with self.assertRaisesRegex(ValueError, "Invalid mode.*invalid_mode"):
             muon.get_muon_scale_factor(10, 10, "invalid_mode")
+
+    @absltest.skipIf(os.environ.get("TORCH_COMPILE_DISABLE") == "1", "Requires torch.compile enabled.")
+    def test_step_compiles_fullgraph(self) -> None:
+        init_param = torch.randn(16, 16, dtype=torch.float32, device=self.device)
+        explain_param = nn.Parameter(init_param.clone())
+        explain_param.grad = torch.randn_like(explain_param)
+        explain_opt = muon.Muon([explain_param], lr=1e-3)
+
+        torch._dynamo.reset()
+        explanation = torch._dynamo.explain(explain_opt.step)()
+        self.assertEqual(explanation.graph_count, 1)
+        self.assertEqual(explanation.break_reasons, [])
+
+        compiled_param = nn.Parameter(init_param.clone())
+        eager_param = nn.Parameter(init_param.clone())
+        opt_compiled = muon.Muon([compiled_param], lr=1e-3)
+        opt_eager = muon.Muon([eager_param], lr=1e-3)
+
+        torch._dynamo.reset()
+        compiled_step = torch.compile(opt_compiled.step, fullgraph=True)
+        for _ in range(3):
+            grad = torch.randn_like(init_param)
+            compiled_param.grad = grad.clone()
+            eager_param.grad = grad.clone()
+            compiled_step()
+            opt_eager.step()
+
+        torch.testing.assert_close(compiled_param, eager_param, atol=1e-6, rtol=1e-6)
 
 
 class ScionTest(parameterized.TestCase):

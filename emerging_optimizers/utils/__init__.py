@@ -13,16 +13,31 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from contextlib import contextmanager
-from typing import Generator, Literal
+from typing import Generator, Literal, cast
 
 import torch
 
 from .eig import *
 
 
-__all__ = ["fp32_matmul_precision", "FP32MatmulPrecT", "get_pg_size", "get_pg_rank"]
+__all__ = ["fp32_matmul_precision", "get_fp32_matmul_precision", "FP32MatmulPrecT", "get_pg_size", "get_pg_rank"]
 
 FP32MatmulPrecT = Literal["highest", "high", "medium"]
+
+_FP32_MATMUL_PREC_STACK: list[FP32MatmulPrecT] = []
+
+
+def get_fp32_matmul_precision() -> FP32MatmulPrecT:
+    """Return the active float32 matmul precision without calling Dynamo-untraceable globals.
+
+    When inside :func:`fp32_matmul_precision`, returns the innermost requested setting; under
+    ``torch.compile`` outside an active context manager, returns ``"highest"`` conservatively.
+    """
+    if _FP32_MATMUL_PREC_STACK:
+        return _FP32_MATMUL_PREC_STACK[-1]
+    if torch.compiler.is_compiling():
+        return "highest"
+    return cast(FP32MatmulPrecT, torch.get_float32_matmul_precision())
 
 
 @contextmanager
@@ -32,12 +47,19 @@ def fp32_matmul_precision(precision: FP32MatmulPrecT = "highest") -> Generator[N
     Args:
         precision: Precision of matmuls (defaults to "highest")
     """
-    prev_val = torch.get_float32_matmul_precision()
-    torch.set_float32_matmul_precision(precision)
+    _FP32_MATMUL_PREC_STACK.append(precision)
+    prev_val: str | None = None
     try:
+        if not torch.compiler.is_compiling():
+            prev_val = torch.get_float32_matmul_precision()
+            torch.set_float32_matmul_precision(precision)
         yield
     finally:
-        torch.set_float32_matmul_precision(prev_val)
+        try:
+            if prev_val is not None:
+                torch.set_float32_matmul_precision(prev_val)
+        finally:
+            _FP32_MATMUL_PREC_STACK.pop()
 
 
 def get_pg_size(group: torch.distributed.ProcessGroup | None = None) -> int:

@@ -82,13 +82,14 @@ class PolarGrad(OrthogonalizedOptimizer):
             raise ValueError(f"num_ns_steps must be positive, got {num_ns_steps}")
 
         def scaled_orthogonalize_fn(grad: torch.Tensor) -> torch.Tensor:
-            logging.debug(
-                "Orthogonalizing grad with %s steps, %s coefficient, "
-                "multiplied with the nuclear norm of grad, extra_scale_factor=%s",
-                num_ns_steps,
-                coefficient_type,
-                extra_scale_factor,
-            )
+            if not torch.compiler.is_compiling():
+                logging.debug(
+                    "Orthogonalizing grad with %s steps, %s coefficient, "
+                    "multiplied with the nuclear norm of grad, extra_scale_factor=%s",
+                    num_ns_steps,
+                    coefficient_type,
+                    extra_scale_factor,
+                )
             orth_grad = muon_utils.newton_schulz(
                 grad,
                 steps=num_ns_steps,

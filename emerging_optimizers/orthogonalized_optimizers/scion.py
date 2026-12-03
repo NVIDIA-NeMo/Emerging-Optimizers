@@ -82,12 +82,13 @@ class Scion(OrthogonalizedOptimizer):
         nesterov = False
 
         def scaled_orthogonalize_fn(grad: torch.Tensor) -> torch.Tensor:
-            logging.debug(
-                "Orthogonalizing grad with %s steps, %s coefficient, spectral_radius=%s",
-                num_ns_steps,
-                coefficient_type,
-                spectral_radius,
-            )
+            if not torch.compiler.is_compiling():
+                logging.debug(
+                    "Orthogonalizing grad with %s steps, %s coefficient, spectral_radius=%s",
+                    num_ns_steps,
+                    coefficient_type,
+                    spectral_radius,
+                )
             orth_grad = muon_utils.newton_schulz(
                 grad, steps=num_ns_steps, coefficient_type=coefficient_type, use_syrk=False
             )

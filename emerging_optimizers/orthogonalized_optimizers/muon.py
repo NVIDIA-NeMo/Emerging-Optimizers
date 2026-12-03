@@ -120,13 +120,14 @@ class Muon(OrthogonalizedOptimizer[HookStateT]):
         self._use_syrk = use_syrk
 
         def scaled_orthogonalize_fn(grad: torch.Tensor) -> torch.Tensor:
-            logging.debug(
-                "Orthogonalizing grad with %s steps, %s coefficient, %s scale mode, extra_scale_factor=%s",
-                num_ns_steps,
-                coefficient_type,
-                scale_mode,
-                extra_scale_factor,
-            )
+            if not torch.compiler.is_compiling():
+                logging.debug(
+                    "Orthogonalizing grad with %s steps, %s coefficient, %s scale mode, extra_scale_factor=%s",
+                    num_ns_steps,
+                    coefficient_type,
+                    scale_mode,
+                    extra_scale_factor,
+                )
             orth_grad = muon_utils.newton_schulz(
                 grad,
                 steps=num_ns_steps,

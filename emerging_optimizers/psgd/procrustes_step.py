@@ -26,6 +26,35 @@ __all__ = [
 
 
 @torch.compile  # type: ignore[misc]
+def _procrustes_step_impl(
+    Q: torch.Tensor, max_step_size: float = 0.125, eps: float = 1e-8, order: Literal[2, 3] = 2
+) -> torch.Tensor:
+    R = Q.T - Q
+    R /= torch.clamp(norm_lower_bound_skew(R), min=eps)
+    RQ = R @ Q
+    # trace of RQ is always positive,
+    # since tr(RQ) = ⟨R, Q⟩_F = ⟨Q^T - Q, Q⟩_F = ||Q||_F^2 - ⟨Q, Q⟩_F = ||Q||_F^2 - tr(Q^T Q) ≥ 0
+    tr_RQ = torch.trace(RQ)
+    RRQ = R @ RQ
+    tr_RRQ = torch.trace(RRQ)
+    if order == 2:
+        # clip step size to max_step_size, based on a 2nd order expansion.
+        _step_size = torch.clamp(-tr_RQ / tr_RRQ, min=0, max=max_step_size)
+        # If tr_RRQ >= 0, the quadratic approximation is not concave, we fallback to max_step_size.
+        step_size = torch.where(tr_RRQ < 0, _step_size, max_step_size)
+        # rotate Q as exp(a R) Q ~ (I + a R + a^2 R^2/2) Q with an optimal step size by line search
+        # for 2nd order expansion, only expand exp(a R) to its 2nd term.
+        Q = Q + step_size * (RQ + (0.5 * step_size) * RRQ)
+    if order == 3:
+        RRRQ = R @ RRQ
+        tr_RRRQ = torch.trace(RRRQ)
+        # for a 3rd order expansion, we take the larger root of the cubic.
+        _step_size = (-tr_RRQ - torch.sqrt(tr_RRQ * tr_RRQ - 1.5 * tr_RQ * tr_RRRQ)) / (0.75 * tr_RRRQ)
+        step_size = torch.clamp(_step_size, max=max_step_size)
+        Q = Q + step_size * (RQ + (0.5 * step_size) * (RRQ + (0.25 * step_size) * RRRQ))
+    return Q
+
+
 def procrustes_step(
     Q: torch.Tensor, max_step_size: float = 0.125, eps: float = 1e-8, order: Literal[2, 3] = 2
 ) -> torch.Tensor:
@@ -47,35 +76,7 @@ def procrustes_step(
     """
     if order not in (2, 3):
         raise ValueError(f"order must be 2 or 3, got {order}")
-    # Note: this function is written in fp32 to avoid numerical instability while computing the expansion of the exponential map
+    # Set fp32_matmul_precision outside the compiled helper so Inductor sees "highest" at compile time
+    # instead of skipping compilation on torch.get_float32_matmul_precision().
     with utils.fp32_matmul_precision("highest"):
-        R = Q.T - Q
-        R /= torch.clamp(norm_lower_bound_skew(R), min=eps)
-        RQ = R @ Q
-        # trace of RQ is always positive,
-        # since tr(RQ) = ⟨R, Q⟩_F = ⟨Q^T - Q, Q⟩_F = ||Q||_F^2 - ⟨Q, Q⟩_F = ||Q||_F^2 - tr(Q^T Q) ≥ 0
-        tr_RQ = torch.trace(RQ)
-        RRQ = R @ RQ
-        tr_RRQ = torch.trace(RRQ)
-        if order == 2:
-            # clip step size to max_step_size, based on a 2nd order expansion.
-            _step_size = torch.clamp(-tr_RQ / tr_RRQ, min=0, max=max_step_size)
-            # If tr_RRQ >= 0, the quadratic approximation is not concave, we fallback to max_step_size.
-            step_size: float = torch.where(tr_RRQ < 0, _step_size, max_step_size).item()
-            # rotate Q as exp(a R) Q ~ (I + a R + a^2 R^2/2) Q with an optimal step size by line search
-            # for 2nd order expansion, only expand exp(a R) to its 2nd term.
-            # Q += _step_size * (RQ + 0.5 * _step_size * RRQ)
-            Q = torch.add(Q, torch.add(RQ, RRQ, alpha=0.5 * step_size), alpha=step_size)
-        if order == 3:
-            RRRQ = R @ RRQ
-            tr_RRRQ = torch.trace(RRRQ)
-            # for a 3rd order expansion, we take the larger root of the cubic.
-            _step_size = (-tr_RRQ - torch.sqrt(tr_RRQ * tr_RRQ - 1.5 * tr_RQ * tr_RRRQ)) / (0.75 * tr_RRRQ)
-            step_size = torch.clamp(_step_size, max=max_step_size).item()
-            # Q += step_size * (RQ + 0.5 * step_size * (RRQ + 0.25 * step_size * RRRQ))
-            Q = torch.add(
-                Q,
-                torch.add(RQ, torch.add(RRQ, RRRQ, alpha=0.25 * step_size), alpha=0.5 * step_size),
-                alpha=step_size,
-            )
-    return Q
+        return _procrustes_step_impl(Q, max_step_size=max_step_size, eps=eps, order=order)

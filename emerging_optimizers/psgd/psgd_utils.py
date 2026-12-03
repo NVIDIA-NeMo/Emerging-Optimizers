@@ -157,7 +157,8 @@ def _subspace_iteration_bound(
     dominant_row_idx = torch.argmax(torch.linalg.vector_norm(A, dim=1))
     # Rotate the random vectors to align with the dominant row A[dominant_row_idx]
     # This initialization trick makes the subspace iteration more robust for low-rank matrices
-    dominant_row = A[dominant_row_idx]
+    # Index via a 1-D slice instead of a 0-D tensor to avoid aten._local_scalar_dense under torch.compile.
+    dominant_row = A[dominant_row_idx.unsqueeze(0)].squeeze(0)
     alignment = torch.sign(torch.sum(dominant_row * V, dim=1, keepdim=True))
 
     V = dominant_row + alignment * V
