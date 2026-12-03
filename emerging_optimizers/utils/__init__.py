@@ -30,13 +30,18 @@ _FP32_MATMUL_PREC_STACK: list[FP32MatmulPrecT] = []
 def get_fp32_matmul_precision() -> FP32MatmulPrecT:
     """Return the active float32 matmul precision without calling Dynamo-untraceable globals.
 
-    When inside :func:`fp32_matmul_precision`, returns the innermost requested setting; under
-    ``torch.compile`` outside an active context manager, returns ``"highest"`` conservatively.
+    When inside :func:`fp32_matmul_precision`, returns the innermost requested setting.
+    Under ``torch.compile`` outside an active context manager, Dynamo cannot trace
+    ``torch.get_float32_matmul_precision()`` because it returns a non-Tensor string, so this
+    reads ``torch._C._get_cublas_allow_tf32()`` (which Dynamo constant-folds) and returns
+    ``"highest"`` when TF32 is disabled or ``"high"`` when TF32 is enabled. Standalone global
+    ``"medium"`` shares ``allow_tf32=True`` and cannot be distinguished from ``"high"`` inside a
+    compiled graph without an enclosing :func:`fp32_matmul_precision` scope.
     """
     if _FP32_MATMUL_PREC_STACK:
         return _FP32_MATMUL_PREC_STACK[-1]
     if torch.compiler.is_compiling():
-        return "highest"
+        return "high" if torch._C._get_cublas_allow_tf32() else "highest"
     return cast(FP32MatmulPrecT, torch.get_float32_matmul_precision())
 
 
@@ -50,6 +55,9 @@ def fp32_matmul_precision(precision: FP32MatmulPrecT = "highest") -> Generator[N
     _FP32_MATMUL_PREC_STACK.append(precision)
     prev_val: str | None = None
     try:
+        # When called inside an already-tracing torch.compile region, avoid reading/mutating the
+        # global string setting: Dynamo rejects get_float32_matmul_precision(), and AOTAutograd
+        # strips set_float32_matmul_precision() nodes before Inductor lowers aten.mm anyway.
         if not torch.compiler.is_compiling():
             prev_val = torch.get_float32_matmul_precision()
             torch.set_float32_matmul_precision(precision)

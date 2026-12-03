@@ -85,7 +85,10 @@ class Fp32MatmulPrecisionTest(absltest.TestCase):
 
     def test_is_compiling_skips_torch_global_mutation(self) -> None:
         with mock.patch("torch.compiler.is_compiling", return_value=True):
-            self.assertEqual(get_fp32_matmul_precision(), "highest")
+            with mock.patch("torch._C._get_cublas_allow_tf32", return_value=False):
+                self.assertEqual(get_fp32_matmul_precision(), "highest")
+            with mock.patch("torch._C._get_cublas_allow_tf32", return_value=True):
+                self.assertEqual(get_fp32_matmul_precision(), "high")
             with (
                 mock.patch("torch.get_float32_matmul_precision") as mock_get,
                 mock.patch("torch.set_float32_matmul_precision") as mock_set,
@@ -97,20 +100,33 @@ class Fp32MatmulPrecisionTest(absltest.TestCase):
 
     @absltest.skipIf(os.environ.get("TORCH_COMPILE_DISABLE") == "1", "Requires torch.compile enabled.")
     def test_fullgraph_compile_without_graph_breaks(self) -> None:
-        def fn(x: torch.Tensor) -> tuple[torch.Tensor, str]:
+        orig_prec = torch.get_float32_matmul_precision()
+        self.addCleanup(torch.set_float32_matmul_precision, orig_prec)
+
+        def scoped_fn(x: torch.Tensor) -> tuple[torch.Tensor, str]:
             with fp32_matmul_precision("medium"):
                 prec = get_fp32_matmul_precision()
                 return x + 1.0, prec
 
         torch._dynamo.reset()
-        explanation = torch._dynamo.explain(fn)(torch.ones(2, 2))
+        explanation = torch._dynamo.explain(scoped_fn)(torch.ones(2, 2))
         self.assertEqual(explanation.graph_count, 1)
         self.assertEqual(explanation.break_reasons, [])
 
         torch._dynamo.reset()
-        out, prec = torch.compile(fn, fullgraph=True)(torch.ones(2, 2))
+        out, prec = torch.compile(scoped_fn, fullgraph=True)(torch.ones(2, 2))
         self.assertEqual(prec, "medium")
         torch.testing.assert_close(out, torch.full((2, 2), 2.0))
+
+        def ambient_fn(x: torch.Tensor) -> tuple[torch.Tensor, str]:
+            return x + 1.0, get_fp32_matmul_precision()
+
+        compiled_ambient = torch.compile(ambient_fn, fullgraph=True)
+        for setting in ("highest", "high", "highest"):
+            torch.set_float32_matmul_precision(setting)
+            out, prec = compiled_ambient(torch.ones(2, 2))
+            self.assertEqual(prec, setting)
+            torch.testing.assert_close(out, torch.full((2, 2), 2.0))
 
 
 if __name__ == "__main__":

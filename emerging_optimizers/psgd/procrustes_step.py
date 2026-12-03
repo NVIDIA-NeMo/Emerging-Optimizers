@@ -76,7 +76,8 @@ def procrustes_step(
     """
     if order not in (2, 3):
         raise ValueError(f"order must be 2 or 3, got {order}")
-    # Set fp32_matmul_precision outside the compiled helper so Inductor sees "highest" at compile time
-    # instead of skipping compilation on torch.get_float32_matmul_precision().
+    # Enter fp32_matmul_precision outside _procrustes_step_impl so normal callers apply "highest"
+    # eagerly before tracing/running the compiled helper, instead of skipping global precision
+    # setup inside torch.compile (where AOTAutograd strips set_float32_matmul_precision nodes anyway).
     with utils.fp32_matmul_precision("highest"):
         return _procrustes_step_impl(Q, max_step_size=max_step_size, eps=eps, order=order)
