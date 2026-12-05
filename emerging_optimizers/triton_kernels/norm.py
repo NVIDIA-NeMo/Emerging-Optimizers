@@ -129,7 +129,8 @@ def fnorm(x: torch.Tensor) -> torch.Tensor:
 
     # If input is entirely 0 in fp32, zero division can still happen even norm is computed in double.
     # Checking values are expensive, so only check in debug.
-    logging.debug("x range [%.3e, %.3e]", x.min(), x.max())
+    if logging.level_debug() and x.numel() > 0:
+        logging.debug("x range [%.3e, %.3e]", x.min(), x.max())
 
     is_batched = x.dim() == 3
     batch = x.size(0) if is_batched else 1
