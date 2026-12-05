@@ -376,8 +376,7 @@ def update_kronecker_factors_kl_shampoo(
     for idx, (eigenbasis, approx_eigvals) in enumerate(zip(eigenbasis_list, eigvals_list, strict=True)):
         scale_factor = 1 / grad.shape[idx] * approx_eigvals.clamp_min(eps) ** eigval_exp
 
-        if not torch.compiler.is_compiling():
-            logging.debug("scale_factor[%s]: %s", idx, scale_factor)
+        logging.debug("scale_factor[%s]: %s", idx, scale_factor)
 
         correction = (eigenbasis * scale_factor[None, :]) @ eigenbasis.T
 

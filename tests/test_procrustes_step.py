@@ -19,7 +19,7 @@ import torch
 from absl import flags, logging, testing
 from absl.testing import parameterized
 
-from emerging_optimizers.psgd.procrustes_step import procrustes_step
+from emerging_optimizers.psgd.procrustes_step import _procrustes_step_impl, procrustes_step
 from emerging_optimizers.utils import fp32_matmul_precision
 
 
@@ -266,20 +266,24 @@ class ProcrustesStepTest(parameterized.TestCase):
 
     @testing.absltest.skipIf(os.environ.get("TORCH_COMPILE_DISABLE") == "1", "Requires torch.compile enabled.")
     @parameterized.parameters(2, 3)
-    def test_procrustes_step_compiles_fullgraph(self, order: int) -> None:
+    def test_procrustes_step_compiles_without_graph_breaks(self, order: int) -> None:
+        orig_prec = torch.get_float32_matmul_precision()
+        self.addCleanup(torch.set_float32_matmul_precision, orig_prec)
         Q = torch.randn(8, 8, device=self.device, dtype=torch.float32)
 
         def fn(mat: torch.Tensor) -> torch.Tensor:
-            return procrustes_step(mat, max_step_size=0.125, order=order)
+            return _procrustes_step_impl.__wrapped__(mat, max_step_size=0.125, order=order)
 
         torch._dynamo.reset()
         explanation = torch._dynamo.explain(fn)(Q)
         self.assertEqual(explanation.graph_count, 1)
         self.assertEqual(explanation.break_reasons, [])
 
+        torch.set_float32_matmul_precision("high")
         torch._dynamo.reset()
-        out = torch.compile(fn, fullgraph=True)(Q)
+        out = procrustes_step(Q, max_step_size=0.125, order=order)
         self.assertTrue(torch.isfinite(out).all())
+        self.assertEqual(torch.get_float32_matmul_precision(), "high")
 
 
 if __name__ == "__main__":
