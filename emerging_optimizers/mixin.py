@@ -13,7 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Literal
+from collections.abc import Mapping
+from typing import Any, Literal
 
 import torch
 
@@ -29,8 +30,19 @@ def _validate_common_hparams(
     betas: tuple[float, ...] | None = None,
     eps: float | None = None,
     shampoo_beta: float | None = None,
+    param_group: Mapping[str, Any] | None = None,
 ) -> None:
-    """Validates common optimizer hyperparameters shared across optimizer families."""
+    """Validates common optimizer hyperparameters or a parameter-group dict."""
+    if param_group is not None:
+        _validate_common_hparams(
+            lr=param_group.get("lr"),
+            weight_decay=param_group.get("weight_decay"),
+            momentum=param_group.get("momentum"),
+            betas=param_group.get("betas"),
+            eps=param_group.get("eps"),
+            shampoo_beta=param_group.get("shampoo_beta"),
+        )
+        return
     if lr is not None and lr < 0.0:
         raise ValueError(f"Invalid learning rate: {lr}")
     if weight_decay is not None and weight_decay < 0.0:
@@ -57,6 +69,13 @@ class WeightDecayMixin:
     - "l2": classic L2 regularization
     - "palm": weight decay is applied directly to params with lr^2 scaling
     """
+
+    @torch.compiler.disable  # type: ignore[untyped-decorator]
+    def add_param_group(self, param_group: dict[str, Any]) -> None:
+        """Validate common hyperparameters on a newly added parameter group before registering it."""
+        if isinstance(param_group, dict):
+            _validate_common_hparams(param_group=param_group)
+        super().add_param_group(param_group)  # type: ignore[misc]
 
     def _apply_weight_decay_inplace(
         self,

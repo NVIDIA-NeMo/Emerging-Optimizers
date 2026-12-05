@@ -388,6 +388,17 @@ class SoapTest(parameterized.TestCase):
         with self.assertRaisesRegex(ValueError, message):
             SOAP([param], **kwargs)
 
+    def test_invalid_param_group_arguments_raise(self) -> None:
+        p1 = torch.randn(4, 4, requires_grad=True, device=self.device)
+        p2 = torch.randn(4, 4, requires_grad=True, device=self.device)
+        with self.assertRaisesRegex(ValueError, "Invalid shampoo_beta"):
+            SOAP([{"params": [p1], "shampoo_beta": 1.0}], lr=1e-3)
+
+        opt = SOAP([p1], lr=1e-3)
+        with self.assertRaisesRegex(ValueError, "Invalid shampoo_beta"):
+            opt.add_param_group({"params": [p2], "shampoo_beta": 1.0})
+        self.assertEqual(len(opt.param_groups), 1)
+
 
 class SoapMultiStreamTest(parameterized.TestCase):
     """Tests that SOAP with stream_list produces identical results to without."""

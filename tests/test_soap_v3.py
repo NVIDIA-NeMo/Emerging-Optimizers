@@ -288,6 +288,17 @@ class KlMSoapTest(parameterized.TestCase):
         with self.assertRaisesRegex(ValueError, message):
             KlSoapV3([param], **kwargs)
 
+    def test_invalid_param_group_arguments_raise(self) -> None:
+        p1 = torch.randn(4, 4, requires_grad=True, device=FLAGS.device)
+        p2 = torch.randn(4, 4, requires_grad=True, device=FLAGS.device)
+        with self.assertRaisesRegex(ValueError, "Invalid shampoo_beta"):
+            KlSoapV3([{"params": [p1], "shampoo_beta": 1.0}], lr=1e-3)
+
+        opt = KlSoapV3([p1], lr=1e-3)
+        with self.assertRaisesRegex(ValueError, "Invalid shampoo_beta"):
+            opt.add_param_group({"params": [p2], "shampoo_beta": 1.0})
+        self.assertEqual(len(opt.param_groups), 1)
+
 
 class SoapV3MultiStreamTest(parameterized.TestCase):
     """Tests that the v3 optimizers with stream_list produce identical results to without."""

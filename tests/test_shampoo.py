@@ -480,6 +480,17 @@ class ShampooBaseTest(parameterized.TestCase):
         with self.assertRaisesRegex(ValueError, message):
             _SgdShampoo([torch.nn.Parameter(torch.randn(4, 4, device=self.device))], **kwargs)
 
+    def test_invalid_param_group_arguments_raise(self) -> None:
+        p1 = torch.nn.Parameter(torch.randn(4, 4, device=self.device))
+        p2 = torch.nn.Parameter(torch.randn(4, 4, device=self.device))
+        with self.assertRaisesRegex(ValueError, "Invalid shampoo_beta"):
+            _SgdShampoo([{"params": [p1], "shampoo_beta": 1.0}], lr=1e-3)
+
+        opt = _SgdShampoo([p1], lr=1e-3)
+        with self.assertRaisesRegex(ValueError, "Invalid shampoo_beta"):
+            opt.add_param_group({"params": [p2], "shampoo_beta": 1.0})
+        self.assertEqual(len(opt.param_groups), 1)
+
     @parameterized.parameters(2, 4.0)
     def test_integral_p_root_inv_accepted(self, p_root_inv: float) -> None:
         _SgdShampoo([torch.nn.Parameter(torch.randn(4, 4, device=self.device))], lr=1e-3, p_root_inv=p_root_inv)
