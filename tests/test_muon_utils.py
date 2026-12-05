@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import math
+import os
 from copy import deepcopy
 
 import torch
@@ -476,6 +477,24 @@ class TestMuonUtils(parameterized.TestCase):
             muon_utils.newton_schulz_tp(
                 x, steps=5, coefficient_type="quintic", tp_group=None, partition_dim=0, tp_mode="invalid"
             )
+
+    @absltest.skipIf(os.environ.get("TORCH_COMPILE_DISABLE") == "1", "Requires torch.compile enabled.")
+    def test_newton_schulz_compiles_fullgraph(self) -> None:
+        x = torch.randn(16, 16, device=self.device, dtype=torch.float32)
+
+        def fn(tensor: torch.Tensor) -> torch.Tensor:
+            with utils.fp32_matmul_precision("highest"):
+                return muon_utils.newton_schulz(tensor, steps=5, coefficient_type="quintic")
+
+        torch._dynamo.reset()
+        explanation = torch._dynamo.explain(fn)(x)
+        self.assertEqual(explanation.graph_count, 1)
+        self.assertEqual(explanation.break_reasons, [])
+
+        torch._dynamo.reset()
+        compiled_out = torch.compile(fn, fullgraph=True)(x)
+        eager_out = fn(x)
+        torch.testing.assert_close(compiled_out, eager_out, atol=1e-6, rtol=1e-6)
 
 
 class TestBatchedNewtonSchulzStep(parameterized.TestCase):

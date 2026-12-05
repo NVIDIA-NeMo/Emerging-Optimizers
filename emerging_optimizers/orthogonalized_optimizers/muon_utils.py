@@ -19,7 +19,7 @@ import torch
 from absl import logging
 
 from emerging_optimizers import triton_kernels
-from emerging_optimizers.utils import get_pg_size
+from emerging_optimizers.utils import get_fp32_matmul_precision, get_pg_size
 
 
 __all__ = ["newton_schulz", "newton_schulz_tp", "NSCoeffT", "get_coefficient_iterator", "CoeffIterMode"]
@@ -124,8 +124,9 @@ def get_coefficient_iterator(
         ValueError: If "repeat_penultimate" is used with fewer than two coefficient tuples.
         ValueError: If an invalid mode is provided.
     """
-    logging.debug("Iterating through %s steps with %s mode.", steps, mode)
-    logging.debug("Coefficient sets: %s", coefficient_sets)
+    if not torch.compiler.is_compiling():
+        logging.debug("Iterating through %s steps with %s mode.", steps, mode)
+        logging.debug("Coefficient sets: %s", coefficient_sets)
 
     if not coefficient_sets:
         raise ValueError("coefficient_sets must be non-empty.")
@@ -147,7 +148,9 @@ def get_coefficient_iterator(
     else:
         raise ValueError(f"Invalid mode: {mode}. Expected 'cycle', 'repeat_last', or 'repeat_penultimate'.")
 
-    return islice(base, steps)
+    # Materialize as a tuple iterator so torch.compile can unroll the short schedule instead of
+    # skipping newton_schulz on C-implemented itertools.islice.__iter__.
+    return iter(tuple(islice(base, steps)))
 
 
 def distributed_normalize_p2(
@@ -262,7 +265,7 @@ def newton_schulz(
 
     ns_step_fn = newton_schulz_step if X.ndim == 2 else batched_newton_schulz_step
     # Perform the NS iterations
-    if torch.get_float32_matmul_precision() == "medium":
+    if get_fp32_matmul_precision() == "medium":
         # PyTorch doesn't really have FP32 I/O BF16 compute kernels for precision "medium"
         # We explicitly convert to BF16 and back to FP32.
         # NOTE: There is a small difference to calling FP32 I/O BF16 compute kernels because the final result
@@ -270,17 +273,19 @@ def newton_schulz(
         # is always in FP32.
         if use_syrk:
             if X.size(-1) % 8 != 0 or X.size(-2) % 8 != 0:
-                logging.log_first_n(
-                    logging.ERROR,
-                    "[SYRK-SKIP] skipping SYRK for shape %s because GEMM M or N is not 16-byte "
-                    "aligned, which is incompatible with TMA.",
-                    8,
-                    tuple(X.shape),
-                )
+                if not torch.compiler.is_compiling():
+                    logging.log_first_n(
+                        logging.ERROR,
+                        "[SYRK-SKIP] skipping SYRK for shape %s because GEMM M or N is not 16-byte "
+                        "aligned, which is incompatible with TMA.",
+                        8,
+                        tuple(X.shape),
+                    )
             else:
                 ns_step_fn = newton_schulz_step_tsyrk if X.ndim == 2 else batched_newton_schulz_step_tsyrk
         X = X.to(torch.bfloat16)
-        logging.log_first_n(logging.INFO, "Using BF16 I/O kernels for Newton-Schulz iteration.", 1)
+        if not torch.compiler.is_compiling():
+            logging.log_first_n(logging.INFO, "Using BF16 I/O kernels for Newton-Schulz iteration.", 1)
 
     for a, b, c in coeff_iter:
         X = ns_step_fn(X, a, b, c, tp_group=tp_group)

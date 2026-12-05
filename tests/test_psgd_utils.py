@@ -12,6 +12,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import os
+
 import torch
 from absl import flags, logging, testing
 from absl.testing import parameterized
@@ -251,6 +253,22 @@ class NormLowerBoundSkewTest(parameterized.TestCase):
 
         actual_norm = torch.linalg.matrix_norm(A, ord=2)
         self.assertLessEqual(bound.item(), actual_norm.item() + 1e-5)
+
+    @testing.absltest.skipIf(os.environ.get("TORCH_COMPILE_DISABLE") == "1", "Requires torch.compile enabled.")
+    def test_norm_lower_bound_compiles_fullgraph(self) -> None:
+        B = torch.randn(16, 16, device=self.device)
+        spd = B @ B.T + 1e-3 * torch.eye(16, device=self.device)
+        skew = B - B.T
+
+        for fn, mat in ((norm_lower_bound_spd, spd), (norm_lower_bound_skew, skew)):
+            torch._dynamo.reset()
+            explanation = torch._dynamo.explain(fn)(mat)
+            self.assertEqual(explanation.graph_count, 1)
+            self.assertEqual(explanation.break_reasons, [])
+
+            torch._dynamo.reset()
+            bound = torch.compile(fn, fullgraph=True)(mat)
+            self.assertTrue(torch.isfinite(bound))
 
 
 if __name__ == "__main__":
