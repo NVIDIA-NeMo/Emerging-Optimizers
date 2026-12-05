@@ -13,9 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # type: ignore
+
 import torch
 import triton
 import triton.language as tl
+from absl import logging
 
 
 __all__ = ["fnorm"]
@@ -124,6 +126,10 @@ def fnorm(x: torch.Tensor) -> torch.Tensor:
     if x.dim() < 1 or x.dim() > 3:
         raise TypeError(f"Input tensor must be 1D, 2D or 3D (batched 2D), got {x.dim()}D")
     x = x.contiguous()
+
+    # If input is entirely 0 in fp32, zero division can still happen even norm is computed in double.
+    # Checking values are expensive, so only check in debug.
+    logging.debug("x range [%.3e, %.3e]", x.min(), x.max())
 
     is_batched = x.dim() == 3
     batch = x.size(0) if is_batched else 1
