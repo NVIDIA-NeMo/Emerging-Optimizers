@@ -14,6 +14,7 @@
 # limitations under the License.
 try:
     from .batched_syrk import *
+    from .norm import *
     from .syrk import *
 except ModuleNotFoundError as exc:
     if exc.name != "triton":

@@ -531,5 +531,39 @@ class BatchedTsyrkIntegerInputTest(parameterized.TestCase):
         assert_equal(d, ref)
 
 
+def _vector_norm_in_double(x: torch.Tensor) -> torch.Tensor:
+    dim = (-2, -1) if x.dim() == 3 else None
+    return torch.linalg.vector_norm(x, dim=dim, dtype=torch.float64).to(torch.float32)
+
+
+class FnormTest(parameterized.TestCase):
+    def setUp(self):
+        self.device = FLAGS.device
+
+    @parameterized.product(
+        shape=[
+            (1023,),
+            (513, 771),
+            (300, 8, 8),
+        ],
+        scale=[1.0, 1e-30, 1e30],
+    )
+    def test_fnorm_matches_vector_norm_in_double(self, shape: tuple[int, ...], scale: float) -> None:
+        x = torch.randn(*shape, device=self.device) * scale
+
+        assert_equal(triton_kernels.fnorm(x), _vector_norm_in_double(x))
+
+    def test_fnorm_non_fp32_raises_type_error(self) -> None:
+        x = torch.randn(4, 4, device=self.device, dtype=torch.float64)
+        with self.assertRaisesRegex(TypeError, "must be float32"):
+            triton_kernels.fnorm(x)
+
+    @parameterized.parameters({"shape": ()}, {"shape": (2, 2, 2, 2)})
+    def test_fnorm_unsupported_rank_raises_type_error(self, shape: tuple[int, ...]) -> None:
+        x = torch.randn(shape, device=self.device)
+        with self.assertRaisesRegex(TypeError, "must be 1D, 2D or 3D"):
+            triton_kernels.fnorm(x)
+
+
 if __name__ == "__main__":
     absltest.main()
