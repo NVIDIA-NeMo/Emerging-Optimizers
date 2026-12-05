@@ -275,6 +275,30 @@ class KlMSoapTest(parameterized.TestCase):
         with self.assertRaisesRegex(TypeError, "only supported for 2D"):
             opt.step()
 
+    @parameterized.parameters(
+        {"kwargs": {"lr": -0.1}, "message": "Invalid learning rate"},
+        {"kwargs": {"lr": 1e-3, "weight_decay": -0.1}, "message": "Invalid weight_decay"},
+        {"kwargs": {"lr": 1e-3, "betas": (1.0, 0.95)}, "message": "Invalid beta at index 0"},
+        {"kwargs": {"lr": 1e-3, "shampoo_beta": 1.0}, "message": "Invalid shampoo_beta"},
+        {"kwargs": {"lr": 1e-3, "eps": -1e-8}, "message": "Invalid epsilon"},
+        {"kwargs": {"lr": 1e-3, "stream_list": []}, "message": "stream_list must not be empty"},
+    )
+    def test_invalid_arguments_raise(self, kwargs: dict, message: str) -> None:
+        param = torch.randn(4, 4, requires_grad=True, device=FLAGS.device)
+        with self.assertRaisesRegex(ValueError, message):
+            KlSoapV3([param], **kwargs)
+
+    def test_invalid_param_group_arguments_raise(self) -> None:
+        p1 = torch.randn(4, 4, requires_grad=True, device=FLAGS.device)
+        p2 = torch.randn(4, 4, requires_grad=True, device=FLAGS.device)
+        with self.assertRaisesRegex(ValueError, "Invalid shampoo_beta"):
+            KlSoapV3([{"params": [p1], "shampoo_beta": 1.0}], lr=1e-3)
+
+        opt = KlSoapV3([p1], lr=1e-3)
+        with self.assertRaisesRegex(ValueError, "Invalid shampoo_beta"):
+            opt.add_param_group({"params": [p2], "shampoo_beta": 1.0})
+        self.assertEqual(len(opt.param_groups), 1)
+
 
 class SoapV3MultiStreamTest(parameterized.TestCase):
     """Tests that the v3 optimizers with stream_list produce identical results to without."""

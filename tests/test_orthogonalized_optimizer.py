@@ -192,7 +192,7 @@ class OrthogonalizedOptimizerTest(parameterized.TestCase):
 
         orthogonalized_opt = OrthogonalizedOptimizer(
             [test_param],
-            lr=-1,
+            lr=1,
             momentum=0,
             nesterov=False,
             weight_decay=0.0,
@@ -207,7 +207,7 @@ class OrthogonalizedOptimizerTest(parameterized.TestCase):
         ref_out = dummy_interleaved_split_orth_fn(test_param.grad)
         assert_equal(
             test_param,
-            ref_out,
+            -ref_out,
         )
 
     def test_non_2d_param_raises_value_error(self) -> None:
@@ -228,6 +228,22 @@ class OrthogonalizedOptimizerTest(parameterized.TestCase):
 
         with self.assertRaisesRegex(ValueError, "Only 2D"):
             opt.step()
+
+    @parameterized.parameters(
+        {"kwargs": {"lr": -0.1, "momentum": 0.9, "weight_decay": 0.0}, "message": "Invalid learning rate"},
+        {"kwargs": {"lr": 0.1, "momentum": 1.0, "weight_decay": 0.0}, "message": "Invalid momentum"},
+        {"kwargs": {"lr": 0.1, "momentum": 0.9, "weight_decay": -0.1}, "message": "Invalid weight_decay"},
+    )
+    def test_invalid_arguments_raise(self, kwargs: dict, message: str) -> None:
+        test_param = nn.Parameter(torch.randn(4, 4, device=self.device))
+        with self.assertRaisesRegex(ValueError, message):
+            OrthogonalizedOptimizer(
+                [test_param],
+                nesterov=False,
+                weight_decay_method="decoupled",
+                fp32_matmul_prec="highest",
+                **kwargs,
+            )
 
 
 class MuonTest(parameterized.TestCase):

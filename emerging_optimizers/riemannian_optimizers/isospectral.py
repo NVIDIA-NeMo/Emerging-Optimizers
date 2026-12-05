@@ -12,7 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from typing import TYPE_CHECKING, Callable, override
+from typing import TYPE_CHECKING, Any, Callable, override
 
 from emerging_optimizers.riemannian_optimizers.retractions.stiefel import (
     RetractionT,
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 import torch
 from torch.optim.optimizer import Optimizer, ParamsT
 
+from emerging_optimizers import mixin as opt_mixin
 from emerging_optimizers import registry, utils
 
 
@@ -107,10 +108,7 @@ class Iso(Optimizer):
         *,
         fp32_matmul_prec: utils.FP32MatmulPrecT = "highest",
     ) -> None:
-        if lr < 0.0:
-            raise ValueError(f"Invalid learning rate: {lr}")
-        if not 0.0 <= momentum < 1.0:
-            raise ValueError(f"Invalid momentum value: {momentum}")
+        opt_mixin._validate_common_hparams(lr=lr, momentum=momentum)
         if retraction not in ("qr", "polar", "cayley", "newton_schulz"):
             raise ValueError(f"Invalid retraction: {retraction}")
 
@@ -121,6 +119,14 @@ class Iso(Optimizer):
         }
         self.fp32_matmul_prec = fp32_matmul_prec
         super().__init__(params, defaults)
+
+    @torch.compiler.disable  # type: ignore[untyped-decorator]
+    @override
+    def add_param_group(self, param_group: dict[str, Any]) -> None:
+        """Validate common hyperparameters on a newly added parameter group before registering it."""
+        if isinstance(param_group, dict):
+            opt_mixin._validate_common_hparams(param_group=param_group)
+        super().add_param_group(param_group)
 
     @torch.no_grad()  # type: ignore[misc]
     def _init_state(self, param: torch.Tensor) -> None:

@@ -375,6 +375,30 @@ class SoapTest(parameterized.TestCase):
             optimizer.step()
             param.grad = None
 
+    @parameterized.parameters(
+        {"kwargs": {"lr": -0.1}, "message": "Invalid learning rate"},
+        {"kwargs": {"lr": 1e-3, "weight_decay": -0.1}, "message": "Invalid weight_decay"},
+        {"kwargs": {"lr": 1e-3, "betas": (0.9, 1.0)}, "message": "Invalid beta at index 1"},
+        {"kwargs": {"lr": 1e-3, "shampoo_beta": 1.0}, "message": "Invalid shampoo_beta"},
+        {"kwargs": {"lr": 1e-3, "eps": -1e-8}, "message": "Invalid epsilon"},
+        {"kwargs": {"lr": 1e-3, "stream_list": []}, "message": "stream_list must not be empty"},
+    )
+    def test_invalid_arguments_raise(self, kwargs: dict, message: str) -> None:
+        param = torch.randn(4, 4, requires_grad=True, device=self.device)
+        with self.assertRaisesRegex(ValueError, message):
+            SOAP([param], **kwargs)
+
+    def test_invalid_param_group_arguments_raise(self) -> None:
+        p1 = torch.randn(4, 4, requires_grad=True, device=self.device)
+        p2 = torch.randn(4, 4, requires_grad=True, device=self.device)
+        with self.assertRaisesRegex(ValueError, "Invalid shampoo_beta"):
+            SOAP([{"params": [p1], "shampoo_beta": 1.0}], lr=1e-3)
+
+        opt = SOAP([p1], lr=1e-3)
+        with self.assertRaisesRegex(ValueError, "Invalid shampoo_beta"):
+            opt.add_param_group({"params": [p2], "shampoo_beta": 1.0})
+        self.assertEqual(len(opt.param_groups), 1)
+
 
 class SoapMultiStreamTest(parameterized.TestCase):
     """Tests that SOAP with stream_list produces identical results to without."""

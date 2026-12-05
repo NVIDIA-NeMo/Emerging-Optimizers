@@ -295,7 +295,7 @@ def get_shampoo_scale_factor(
         raise ValueError(f"Invalid mode for Shampoo update scale factor: {mode}")
 
 
-class ShampooBase(optim.Optimizer, opt_mixin.WeightDecayMixin):
+class ShampooBase(opt_mixin.WeightDecayMixin, optim.Optimizer):
     """Canonical Shampoo step loop, shared by the Shampoo-family optimizers.
 
     :meth:`step` is the whole algorithm: update the preconditioner from the gradient, run an inner scalar
@@ -342,8 +342,13 @@ class ShampooBase(optim.Optimizer, opt_mixin.WeightDecayMixin):
         self.p_root_inv = p_root_inv
         self.scale_mode = scale_mode
 
-        if lr < 0.0:
-            raise ValueError(f"Invalid learning rate: {lr}")
+        opt_mixin._validate_common_hparams(
+            lr=lr,
+            weight_decay=weight_decay,
+            momentum=momentum,
+            shampoo_beta=shampoo_beta,
+            eps=eps,
+        )
         if p_root_inv <= 0 or round(p_root_inv) != p_root_inv:
             raise ValueError(f"p_root_inv must be positive integer, got {p_root_inv}")
 

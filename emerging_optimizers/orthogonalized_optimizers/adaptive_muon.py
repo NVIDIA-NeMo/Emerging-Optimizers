@@ -88,6 +88,9 @@ class AdaptiveMuon(OrthogonalizedOptimizer):
             raise ValueError('moment2_method="namo" is incompatible with weight_decay_method="l2"')
         if num_ns_steps < 1:
             raise ValueError(f"num_ns_steps must be at least 1, got {num_ns_steps}")
+        if not 0.0 <= beta2 < 1.0:
+            raise ValueError(f"Invalid beta2: {beta2}")
+        opt_mixin._validate_common_hparams(eps=eps)
 
         self.scale_mode = scale_mode
         self.extra_scale_factor = extra_scale_factor

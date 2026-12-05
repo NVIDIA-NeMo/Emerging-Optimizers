@@ -230,7 +230,7 @@ class ReklsPreconditioner(KlSoapPreconditioner):
             self.exp_avg = self.project_in(exp_avg)
 
 
-class SoapBase(optim.Optimizer, opt_mixin.WeightDecayMixin):
+class SoapBase(opt_mixin.WeightDecayMixin, optim.Optimizer):
     """Canonical SOAP step loop, shared by the SOAP-family optimizers.
 
     :meth:`step` is the whole algorithm: update the preconditioner from the gradient, project the gradient
@@ -277,6 +277,15 @@ class SoapBase(optim.Optimizer, opt_mixin.WeightDecayMixin):
         *,
         stream_list: list[torch.cuda.Stream] | None = None,
     ) -> None:
+        opt_mixin._validate_common_hparams(
+            lr=lr,
+            weight_decay=weight_decay,
+            betas=betas,
+            shampoo_beta=shampoo_beta,
+            eps=eps,
+        )
+        if stream_list is not None and len(stream_list) == 0:
+            raise ValueError("stream_list must not be empty")
         self.weight_decay_method = "decoupled"
         self.eps = eps
         self.stream_list = stream_list

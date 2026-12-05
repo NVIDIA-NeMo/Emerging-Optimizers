@@ -433,7 +433,7 @@ class ShampooBaseTest(parameterized.TestCase):
 
         optimizer.step()
 
-    @parameterized.product(lr=[0.25, 0.125], momentum=[0.0, 75], weight_decay=[0.125, 0.05])
+    @parameterized.product(lr=[0.25, 0.125], momentum=[0.0, 0.75], weight_decay=[0.125, 0.05])
     def test_step_3steps_close_to_sgd(self, lr: float, momentum: float, weight_decay: float) -> None:
         p = torch.nn.Parameter(torch.randn(4, 3, device=self.device))
         expected = p.detach().clone()
@@ -470,11 +470,26 @@ class ShampooBaseTest(parameterized.TestCase):
 
     @parameterized.parameters(
         {"kwargs": {"lr": -1.0}, "message": "Invalid learning rate"},
+        {"kwargs": {"lr": 1e-3, "weight_decay": -0.1}, "message": "Invalid weight_decay value"},
+        {"kwargs": {"lr": 1e-3, "momentum": 1.0}, "message": "Invalid momentum"},
+        {"kwargs": {"lr": 1e-3, "shampoo_beta": 1.0}, "message": "Invalid shampoo_beta"},
+        {"kwargs": {"lr": 1e-3, "eps": -1e-8}, "message": "Invalid epsilon value"},
         {"kwargs": {"lr": 1e-3, "p_root_inv": -2}, "message": "p_root_inv must be positive integer"},
     )
     def test_invalid_arguments_raise(self, kwargs: dict, message: str) -> None:
         with self.assertRaisesRegex(ValueError, message):
             _SgdShampoo([torch.nn.Parameter(torch.randn(4, 4, device=self.device))], **kwargs)
+
+    def test_invalid_param_group_arguments_raise(self) -> None:
+        p1 = torch.nn.Parameter(torch.randn(4, 4, device=self.device))
+        p2 = torch.nn.Parameter(torch.randn(4, 4, device=self.device))
+        with self.assertRaisesRegex(ValueError, "Invalid shampoo_beta"):
+            _SgdShampoo([{"params": [p1], "shampoo_beta": 1.0}], lr=1e-3)
+
+        opt = _SgdShampoo([p1], lr=1e-3)
+        with self.assertRaisesRegex(ValueError, "Invalid shampoo_beta"):
+            opt.add_param_group({"params": [p2], "shampoo_beta": 1.0})
+        self.assertEqual(len(opt.param_groups), 1)
 
     @parameterized.parameters(2, 4.0)
     def test_integral_p_root_inv_accepted(self, p_root_inv: float) -> None:

@@ -112,6 +112,17 @@ class IsospectralTest(parameterized.TestCase):
         with self.assertRaisesRegex(ValueError, message):
             Iso([param], **kwargs)
 
+    def test_rejects_invalid_param_group_hyperparameters(self) -> None:
+        p1 = torch.nn.Parameter(torch.randn((2, 2), device=FLAGS.device))
+        p2 = torch.nn.Parameter(torch.randn((2, 2), device=FLAGS.device))
+        with self.assertRaisesRegex(ValueError, "Invalid learning rate"):
+            Iso([{"params": [p1], "lr": -1e-3}])
+
+        opt = Iso([p1])
+        with self.assertRaisesRegex(ValueError, "Invalid momentum"):
+            opt.add_param_group({"params": [p2], "momentum": 1.0})
+        self.assertEqual(len(opt.param_groups), 1)
+
     def test_init_state_rejects_non_matrix_parameter(self) -> None:
         param = torch.nn.Parameter(torch.randn(4, device=FLAGS.device))
         optimizer = Iso([param])

@@ -154,6 +154,19 @@ class TpReklsCpuTest(parameterized.TestCase):
         with self.assertRaisesRegex(ValueError, "requires both dimensions to be divisible"):
             tp_optimizer.step()
 
+    def test_invalid_hparams_raise_value_error(self):
+        param = torch.nn.Parameter(torch.randn(8, 16))
+        param2 = torch.nn.Parameter(torch.randn(8, 16))
+        with self.assertRaisesRegex(ValueError, "Invalid shampoo_beta"):
+            TpRekls([param], lr=1e-3, shampoo_beta=1.0, tp_group=self.tp_group)
+        with self.assertRaisesRegex(ValueError, "Invalid shampoo_beta"):
+            TpRekls([{"params": [param], "shampoo_beta": 1.0}], lr=1e-3, tp_group=self.tp_group)
+
+        opt = TpRekls([param], lr=1e-3, tp_group=self.tp_group)
+        with self.assertRaisesRegex(ValueError, "Invalid shampoo_beta"):
+            opt.add_param_group({"params": [param2], "shampoo_beta": 1.0})
+        self.assertEqual(len(opt.param_groups), 1)
+
 
 if __name__ == "__main__":
     torch.distributed.init_process_group(backend="gloo")
