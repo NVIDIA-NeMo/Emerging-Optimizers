@@ -545,6 +545,7 @@ class FnormTest(parameterized.TestCase):
             (1023,),
             (513, 771),
             (300, 8, 8),
+            (2048, 2048),
         ],
         scale=[1.0, 1e-30, 1e30],
     )

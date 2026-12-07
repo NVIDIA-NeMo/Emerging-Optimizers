@@ -127,16 +127,11 @@ def fnorm(x: torch.Tensor) -> torch.Tensor:
         raise TypeError(f"Input tensor must be 1D, 2D or 3D (batched 2D), got {x.dim()}D")
     x = x.contiguous()
 
-    # If input is entirely 0 in fp32, zero division can still happen even norm is computed in double.
-    # Checking values are expensive, so only check in debug.
-    if logging.level_debug() and x.numel() > 0:
-        logging.debug("x range [%.3e, %.3e]", x.min(), x.max())
+    logging.debug("x range [%s, %s]", x.min(), x.max())
 
     is_batched = x.dim() == 3
     batch = x.size(0) if is_batched else 1
-    length = x[0].numel() if is_batched and batch > 0 else x.numel()
-    if batch == 0 or length == 0:
-        return x.new_zeros((batch,) if is_batched else ())
+    length = x[0].numel() if is_batched else x.numel()
 
     norm = _batched_fnorm(x, batch, length)
     return norm if is_batched else norm.squeeze(0)
