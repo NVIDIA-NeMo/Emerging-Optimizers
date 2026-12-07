@@ -82,18 +82,10 @@ def _launch_config(batch: int, length: int) -> tuple[int, int]:
     return 16, 16384
 
 
-def _batched_fnorm(
-    x: torch.Tensor,
-    batch: int,
-    length: int,
-    num_warps: int | None = None,
-    min_chunk: int | None = None,
-    max_programs: int = _MAX_PROGRAMS,
-) -> torch.Tensor:
-    if num_warps is None or min_chunk is None:
-        num_warps, min_chunk = _launch_config(batch, length)
+def _batched_fnorm(x: torch.Tensor, batch: int, length: int) -> torch.Tensor:
+    num_warps, min_chunk = _launch_config(batch, length)
 
-    num_chunks = min(triton.cdiv(length, min_chunk), max(1, max_programs // batch), _MAX_GRID_Y)
+    num_chunks = min(triton.cdiv(length, min_chunk), max(1, _MAX_PROGRAMS // batch), _MAX_GRID_Y)
     chunk = triton.cdiv(triton.cdiv(length, num_chunks), _BLOCK) * _BLOCK
     num_chunks = triton.cdiv(length, chunk)
 
