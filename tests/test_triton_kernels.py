@@ -531,11 +531,6 @@ class BatchedTsyrkIntegerInputTest(parameterized.TestCase):
         assert_equal(d, ref)
 
 
-def _vector_norm_in_double(x: torch.Tensor) -> torch.Tensor:
-    dim = (-2, -1) if x.dim() == 3 else None
-    return torch.linalg.vector_norm(x, dim=dim, dtype=torch.float64).to(torch.float32)
-
-
 class FnormTest(parameterized.TestCase):
     def setUp(self):
         self.device = FLAGS.device
@@ -552,7 +547,11 @@ class FnormTest(parameterized.TestCase):
     def test_fnorm_matches_vector_norm_in_double(self, shape: tuple[int, ...], scale: float) -> None:
         x = torch.randn(*shape, device=self.device) * scale
 
-        assert_equal(triton_kernels.fnorm(x), _vector_norm_in_double(x))
+        dim = (-2, -1) if x.dim() == 3 else None
+        assert_equal(
+            triton_kernels.fnorm(x),
+            torch.linalg.vector_norm(x, dim=dim, dtype=torch.float64).to(torch.float32),
+        )
 
     def test_fnorm_non_fp32_raises_type_error(self) -> None:
         x = torch.randn(4, 4, device=self.device, dtype=torch.float64)
