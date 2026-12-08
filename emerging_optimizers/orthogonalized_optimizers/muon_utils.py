@@ -18,7 +18,7 @@ from typing import Any, Iterator, Literal, Sequence
 import torch
 from absl import logging
 
-from emerging_optimizers import triton_kernels
+from emerging_optimizers import triton_kernels, utils
 from emerging_optimizers.utils import get_pg_size
 
 
@@ -150,20 +150,16 @@ def get_coefficient_iterator(
     return islice(base, steps)
 
 
-def distributed_normalize_p2(
-    x: torch.Tensor, eps: float, group: torch.distributed.ProcessGroup, normalize_in_double: bool = False
-) -> torch.Tensor:
+def distributed_normalize_p2(x: torch.Tensor, group: torch.distributed.ProcessGroup) -> torch.Tensor:
     """Normalize a tensor by its distributed Frobenius norm.
 
-    When ``normalize_in_double`` is set, the squared sum is accumulated in float64 so that tiny
-    entries do not underflow to zero when squared in float32.
+    The squared sum is accumulated in float64 so that tiny entries do not underflow to zero when
+    squared in float32.
     """
-    x_sq = x.double() if normalize_in_double else x
+    x_sq = x.double()
     x_sq_sum = (x_sq * x_sq).sum()
     torch.distributed.all_reduce(x_sq_sum, op=torch.distributed.ReduceOp.SUM, group=group)
     norm = torch.sqrt(x_sq_sum).to(x.dtype)
-    if not normalize_in_double:
-        norm.clamp_min_(eps)
     return x / norm
 
 
@@ -172,11 +168,9 @@ def newton_schulz(
     steps: int,
     coefficient_type: NSCoeffT = "quintic",
     custom_coefficient_sets: list[tuple[float, float, float]] | None = None,
-    eps: float = 1e-15,
     transpose: bool | None = None,
     tp_group: torch.distributed.ProcessGroup | None = None,
     use_syrk: bool = False,
-    normalize_in_double: bool = False,
 ) -> torch.Tensor:
     """Use Newton-Schulz iteration to compute the zeroth power / orthogonalization of x.
 
@@ -204,15 +198,10 @@ def newton_schulz(
         steps: Number of Newton-Schulz iterations.
         coefficient_type: Type of coefficient set to use for the Newton-Schulz iteration.
         custom_coefficient_sets: Custom coefficient sets to use for the Newton-Schulz iteration.
-        eps: Small constant to avoid division by zero.
         transpose: Whether to transpose the tensor to perform whitening on the smaller dimension.
             If None, will be determined based on the size of the tensor.
         tp_group: The process group for communication if input is distributed.
         use_syrk: Whether to use the Triton kernel for the Newton-Schulz iteration.
-        normalize_in_double: Whether to reduce the Frobenius norm in float64. This keeps the squared
-            sum out of float32 underflow for inputs with very small entries, at the cost of a float64
-            reduction. Without customized kernels, manually handle scaling without triggering a device to host
-            sync are usually more expensive than using double.
 
     Returns:
         The orthogonalization of x.
@@ -222,25 +211,24 @@ def newton_schulz(
     if x.dtype != torch.float32:
         raise TypeError(f"Input tensor x must be in float32, got {x.dtype}")
 
+    logging.debug("x range [%s, %s]", x.min(), x.max())
+
+    # Ensure spectral norm is at most 1 by normalizing with the Frobenius norm. Reducing in float64
+    # keeps the squared sum out of float32 underflow for tiny-norm inputs.
+    # Zero division can happen if norm is exact 0. However, if norm is 0 in double precision, it means
+    # the entire input is 0, which usually suggests something wrong has happened in training. So we
+    # don't guard it here.
+    if tp_group is not None:
+        X = distributed_normalize_p2(x, tp_group)
+    else:
+        norm = utils.fnorm(x, batched=x.ndim == 3)
+        X = x / (norm.view(-1, 1, 1) if x.ndim == 3 else norm)
+
     # transpose tensor to perform whitening on the smaller dimension
     if transpose is None:
         transpose = x.size(-2) > x.size(-1)
     if transpose:
-        x = x.mT
-
-    # Ensure spectral norm is at most 1 by normalizing with the Frobenius norm. Reducing in float64
-    # (``normalize_in_double``) keeps the squared sum out of float32 underflow for tiny-norm inputs.
-    if tp_group is not None:
-        X = distributed_normalize_p2(x, eps, tp_group, normalize_in_double)
-    else:
-        if not normalize_in_double:
-            X = torch.nn.functional.normalize(x, p=2, dim=(-2, -1), eps=eps)  # type: ignore[arg-type]
-        else:
-            # eps is ignored when normalize in double so that zero division can happen if norm is exact 0.
-            # However, if norm is 0 in double precision, it means the entire input is 0, which usually
-            # suggests something wrong has happened in training. So we don't guard it here.
-            norm = torch.linalg.vector_norm(x, dim=(-2, -1), keepdim=True, dtype=torch.float64).to(x.dtype)
-            X = x / norm
+        X = X.mT
 
     if coefficient_type in _COEFFICIENT_SETS:
         coefficient_sets = _COEFFICIENT_SETS[coefficient_type]
@@ -316,7 +304,7 @@ def newton_schulz_tp(
 
     Note:
         This function is designed to provide tensor parallel support for most common use of Newton-Schulz.
-        Many arguments, e.g. custom coefficient sets and custom eps, are not supported.
+        Many arguments, e.g. custom coefficient sets, are not supported.
 
     ``tp_mode`` can be one of the following:
         - "duplicated": The input tensor is duplicated and orthogonalized on each rank.

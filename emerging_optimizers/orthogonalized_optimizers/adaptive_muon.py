@@ -128,8 +128,8 @@ class AdaptiveMuon(OrthogonalizedOptimizer):
         eps: float,
     ) -> torch.Tensor:
         """Scale update to match the Frobenius norm of reference."""
-        update_norm = torch.linalg.vector_norm(update)
-        reference_norm = torch.linalg.vector_norm(reference)
+        update_norm = utils.fnorm(update)
+        reference_norm = utils.fnorm(reference)
         return update * (reference_norm / update_norm.clamp_min(eps))
 
     @torch.no_grad()  # type: ignore[misc]
@@ -247,11 +247,11 @@ class AdaptiveMuon(OrthogonalizedOptimizer):
                 raise RuntimeError("NAMO requires raw_grad and pre_orth_grad")
             # NAMO: Scalar adaptive scaling via Frobenius-norm ratio
             # v_t = β2 * v_{t-1} + (1 - β2) * ||G_t||_F^2
-            grad_norm_square = torch.linalg.vector_norm(raw_grad).square()
+            grad_norm_square = utils.fnorm(raw_grad).square()
             moment2.lerp_(grad_norm_square, 1 - beta2)
 
             # α_t = ||pre_orth_grad||_F / (sqrt(v_t) + ε)
-            pre_orth_norm = torch.linalg.vector_norm(pre_orth_grad)
+            pre_orth_norm = utils.fnorm(pre_orth_grad)
             alpha_t = pre_orth_norm / (moment2.sqrt() + eps)
             return orth_grad * alpha_t
 

@@ -17,10 +17,9 @@
 import torch
 import triton
 import triton.language as tl
-from absl import logging
 
 
-__all__ = ["fnorm"]
+__all__ = ["batched_fnorm"]
 
 
 _BLOCK = 1024
@@ -82,7 +81,8 @@ def _launch_config(batch: int, length: int) -> tuple[int, int]:
     return 16, 16384
 
 
-def _batched_fnorm(x: torch.Tensor, batch: int, length: int) -> torch.Tensor:
+def batched_fnorm(x: torch.Tensor, batch: int, length: int) -> torch.Tensor:
+    """Frobenius norm of each of ``batch`` contiguous float32 rows of ``length`` elements, accumulated in float64."""
     num_warps, min_chunk = _launch_config(batch, length)
 
     num_chunks = min(triton.cdiv(length, min_chunk), max(1, _MAX_PROGRAMS // batch), _MAX_GRID_Y)
@@ -109,21 +109,3 @@ def _batched_fnorm(x: torch.Tensor, batch: int, length: int) -> torch.Tensor:
         num_warps=num_warps,
     )
     return out
-
-
-def fnorm(x: torch.Tensor) -> torch.Tensor:
-    """Frobenius norm of a float32 tensor, or of each matrix of a 3D batch, accumulated in float64."""
-    if x.dtype != torch.float32:
-        raise TypeError(f"Input tensor must be float32, got {x.dtype}")
-    if x.dim() < 1 or x.dim() > 3:
-        raise TypeError(f"Input tensor must be 1D, 2D or 3D (batched 2D), got {x.dim()}D")
-    x = x.contiguous()
-
-    logging.debug("x range [%s, %s]", x.min(), x.max())
-
-    is_batched = x.dim() == 3
-    batch = x.size(0) if is_batched else 1
-    length = x[0].numel() if is_batched else x.numel()
-
-    norm = _batched_fnorm(x, batch, length)
-    return norm if is_batched else norm.squeeze(0)

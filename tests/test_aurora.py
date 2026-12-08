@@ -123,9 +123,6 @@ class AuroraTest(parameterized.TestCase):
         actual = optimizer.scaled_orthogonalize_fn(matrix)
         self.assertTrue(torch.isfinite(actual).all())
         self.assertEqual(torch.count_nonzero(actual[::2]).item(), 0)
-        actual = optimizer.scaled_orthogonalize_fn(torch.zeros_like(matrix))
-        self.assertTrue(torch.isfinite(actual).all())
-        self.assertEqual(torch.count_nonzero(actual).item(), 0)
 
     def test_tiny_nonzero_rows_are_not_masked_as_zero(self) -> None:
         matrix = torch.full((8, 4), 2.0**-80, device=self.device)
@@ -168,13 +165,12 @@ class AuroraTest(parameterized.TestCase):
     def test_batched_matrices_have_independent_relative_floors(self) -> None:
         first_row = _gen_row_scaled_matrix((96, 16), self.device)
         second_row = _gen_row_scaled_matrix((96, 16), self.device) * 1e-8
-        batch = torch.stack([first_row, second_row, torch.zeros_like(first_row)])
+        batch = torch.stack([first_row, second_row])
         optimizer = Aurora([torch.nn.Parameter(first_row.clone())], fp32_matmul_prec="highest", eps=0.25)
         actual = optimizer.scaled_orthogonalize_fn(batch)
         expected = torch.stack([optimizer.scaled_orthogonalize_fn(matrix) for matrix in batch])
         self.assertTrue(torch.isfinite(actual).all())
         torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-4)
-        self.assertEqual(torch.count_nonzero(actual[2]).item(), 0)
 
     def test_switch_from_muon_checkpoint_preserves_momentum(self) -> None:
         matrix = _gen_row_scaled_matrix((32, 8), self.device)

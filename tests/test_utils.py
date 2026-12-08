@@ -15,9 +15,11 @@
 from unittest import mock
 
 import torch
+from _comparison import assert_equal
 from absl import flags, logging
-from absl.testing import absltest
+from absl.testing import absltest, parameterized
 
+from emerging_optimizers import triton_kernels, utils
 from emerging_optimizers.utils import get_pg_rank, get_pg_size
 
 
@@ -64,6 +66,48 @@ class GetPgSizeRankTest(absltest.TestCase):
             self.assertEqual(get_pg_rank(self.group), 3)
         self.group.size.assert_called_once_with()
         self.group.rank.assert_called_once_with()
+
+
+class FnormTest(parameterized.TestCase):
+    def setUp(self):
+        self.device = FLAGS.device
+
+    @parameterized.product(
+        shape=[(1023,), (513, 771), (2048, 2048), (5, 33, 65), (2, 3, 4, 5)],
+        scale=[1.0, 2.0**-100, 2.0**100],
+    )
+    def test_whole_tensor_matches_vector_norm_in_double(self, shape, scale) -> None:
+        x = torch.randn(shape, device=self.device) * scale
+
+        assert_equal(utils.fnorm(x), torch.linalg.vector_norm(x, dtype=torch.float64).float())
+
+    @parameterized.parameters(1.0, 2.0**-100, 2.0**100)
+    def test_batched_matches_vector_norm_in_double(self, scale) -> None:
+        x = torch.randn(5, 33, 65, device=self.device) * scale
+
+        assert_equal(
+            utils.fnorm(x, batched=True),
+            torch.linalg.vector_norm(x, dim=(-2, -1), dtype=torch.float64).float(),
+        )
+
+    @parameterized.parameters(torch.bfloat16, torch.float64)
+    def test_non_fp32_raises_type_error(self, dtype) -> None:
+        x = torch.randn(4, 4, device=self.device, dtype=dtype)
+        with self.assertRaisesRegex(TypeError, "must be float32"):
+            utils.fnorm(x)
+
+    def test_without_triton_matches_vector_norm_in_double(self) -> None:
+        x = torch.randn(513, 771, device=self.device) * 2.0**-100
+
+        with mock.patch.object(triton_kernels, "HAS_TRITON_340", False):
+            actual = utils.fnorm(x)
+
+        assert_equal(actual, torch.linalg.vector_norm(x, dtype=torch.float64).float())
+
+    def test_batched_non_3d_raises_type_error(self) -> None:
+        x = torch.randn(4, 4, device=self.device)
+        with self.assertRaisesRegex(TypeError, "must be 3D"):
+            utils.fnorm(x, batched=True)
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ from typing import Generator, Literal
 import torch
 
 from .eig import *
+from .norm import *
 
 
 __all__ = ["fp32_matmul_precision", "FP32MatmulPrecT", "get_pg_size", "get_pg_rank"]
