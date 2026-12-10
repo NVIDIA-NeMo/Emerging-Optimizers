@@ -362,6 +362,12 @@ class MuonTest(parameterized.TestCase):
             num_ns_steps=2,
         )
         self.assertEqual(muon_opt.custom_coefficient_sets, custom_coefficient_sets)
+        # editing the caller's list or the returned list must not change the coefficients in use
+        custom_coefficient_sets_arg = list(custom_coefficient_sets)
+        custom_coefficient_sets[0] = (1.0, 0.0, 0.0)
+        muon_opt.custom_coefficient_sets.clear()
+        self.assertEqual(muon_opt.custom_coefficient_sets, custom_coefficient_sets_arg)
+        custom_coefficient_sets = custom_coefficient_sets_arg
         muon_opt.step()
 
         expected_update = muon_utils.newton_schulz(

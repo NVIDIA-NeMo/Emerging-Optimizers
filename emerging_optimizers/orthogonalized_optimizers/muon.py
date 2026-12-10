@@ -109,6 +109,10 @@ class Muon(OrthogonalizedOptimizer[HookStateT]):
 
         self._num_ns_steps = num_ns_steps
         self._coefficient_type = coefficient_type
+        if custom_coefficient_sets is not None:
+            # private copy so later edits to the caller's list (or the property's return value) can't change
+            # the coefficients the update uses
+            custom_coefficient_sets = list(custom_coefficient_sets)
         self._custom_coefficient_sets = custom_coefficient_sets
         self._scale_mode = scale_mode
         self._extra_scale_factor = extra_scale_factor
@@ -177,7 +181,9 @@ class Muon(OrthogonalizedOptimizer[HookStateT]):
 
     @property
     def custom_coefficient_sets(self) -> list[tuple[float, float, float]] | None:
-        return self._custom_coefficient_sets
+        if self._custom_coefficient_sets is None:
+            return None
+        return list(self._custom_coefficient_sets)
 
     @custom_coefficient_sets.setter
     def custom_coefficient_sets(self, _value: list[tuple[float, float, float]] | None) -> None:
