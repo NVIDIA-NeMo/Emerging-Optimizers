@@ -192,7 +192,7 @@ class OrthogonalizedOptimizerTest(parameterized.TestCase):
 
         orthogonalized_opt = OrthogonalizedOptimizer(
             [test_param],
-            lr=-1,
+            lr=1,
             momentum=0,
             nesterov=False,
             weight_decay=0.0,
@@ -207,7 +207,7 @@ class OrthogonalizedOptimizerTest(parameterized.TestCase):
         ref_out = dummy_interleaved_split_orth_fn(test_param.grad)
         assert_equal(
             test_param,
-            ref_out,
+            -ref_out,
         )
 
     def test_non_2d_param_raises_value_error(self) -> None:

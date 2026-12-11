@@ -98,6 +98,13 @@ class SOAP(opt_mixin.WeightDecayMixin, optim.Optimizer):
         correct_shampoo_beta_bias: bool | None = None,
         stream_list: list[torch.cuda.Stream] | None = None,
     ) -> None:
+        utils.validate_common_hparams(
+            lr=lr,
+            weight_decay=weight_decay,
+            betas=betas,
+            shampoo_beta=shampoo_beta,
+            eps=eps,
+        )
         self.nesterov = nesterov
         self.correct_bias = correct_bias
         self.weight_decay_method = weight_decay_method

@@ -277,6 +277,13 @@ class SoapBase(optim.Optimizer, opt_mixin.WeightDecayMixin):
         *,
         stream_list: list[torch.cuda.Stream] | None = None,
     ) -> None:
+        utils.validate_common_hparams(
+            lr=lr,
+            weight_decay=weight_decay,
+            betas=betas,
+            shampoo_beta=shampoo_beta,
+            eps=eps,
+        )
         self.weight_decay_method = "decoupled"
         self.eps = eps
         self.stream_list = stream_list

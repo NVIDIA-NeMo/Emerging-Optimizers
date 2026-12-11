@@ -23,7 +23,6 @@ from emerging_optimizers.registry import register_optimizer
 from emerging_optimizers.scalar_optimizers.base import (
     SingleMomentumOptimizer,
     TwoMomentsOptimizer,
-    _validate_common_hparams,
 )
 from emerging_optimizers.scalar_optimizers.update_functions import (
     calculate_laprop_update,
@@ -31,6 +30,7 @@ from emerging_optimizers.scalar_optimizers.update_functions import (
     calculate_signum_update,
     calculate_sim_ademamix_update,
 )
+from emerging_optimizers.utils import validate_common_hparams
 
 
 __all__ = [
@@ -56,7 +56,7 @@ class Lion(SingleMomentumOptimizer):
         *,
         weight_decay_method: WeightDecayT = "decoupled",
     ) -> None:
-        _validate_common_hparams(lr=lr, betas=betas, weight_decay=weight_decay)
+        validate_common_hparams(lr=lr, betas=betas, weight_decay=weight_decay)
         super().__init__(
             params,
             defaults=dict(lr=lr, betas=betas, weight_decay=weight_decay),
@@ -82,9 +82,7 @@ class Signum(SingleMomentumOptimizer):
         use_shape_scaling: bool = False,
         weight_decay_method: WeightDecayT = "decoupled",
     ) -> None:
-        _validate_common_hparams(lr=lr, weight_decay=weight_decay)
-        if not 0.0 <= momentum < 1.0:
-            raise ValueError(f"Invalid momentum: {momentum}")
+        validate_common_hparams(lr=lr, momentum=momentum, weight_decay=weight_decay)
         super().__init__(
             params,
             defaults=dict(
@@ -117,7 +115,7 @@ class LaProp(TwoMomentsOptimizer):
         frob_normalize: bool = False,
         weight_decay_method: WeightDecayT = "decoupled",
     ) -> None:
-        _validate_common_hparams(lr=lr, betas=betas, eps=eps, weight_decay=weight_decay)
+        validate_common_hparams(lr=lr, betas=betas, eps=eps, weight_decay=weight_decay)
         if frob_normalize and weight_decay != 0.0:
             logging.error("LaProp with frob_normalize=True is intended to be used with weight_decay=0.0.")
         self.frob_normalize = frob_normalize
@@ -164,7 +162,7 @@ class SimplifiedAdEMAMix(TwoMomentsOptimizer):
         alpha: float = 2.0,
         weight_decay_method: WeightDecayT = "decoupled",
     ) -> None:
-        _validate_common_hparams(lr=lr, betas=betas, eps=eps, weight_decay=weight_decay)
+        validate_common_hparams(lr=lr, betas=betas, eps=eps, weight_decay=weight_decay)
         if not 0.0 <= min_beta_fast < 1.0:
             raise ValueError(f"Invalid min_beta_fast: {min_beta_fast}")
         if num_beta_fast_warmup_steps is not None and num_beta_fast_warmup_steps <= 0:
