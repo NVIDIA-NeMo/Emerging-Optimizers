@@ -20,7 +20,7 @@ from _comparison import assert_equal
 from absl import flags, logging
 from absl.testing import absltest, parameterized
 
-from emerging_optimizers.orthogonalized_optimizers import mop, muon, muon_hyperball, scion
+from emerging_optimizers.orthogonalized_optimizers import mop, muon, muon_hyperball, muon_utils, scion
 from emerging_optimizers.orthogonalized_optimizers.orthogonalized_optimizer import OrthogonalizedOptimizer
 
 
@@ -267,6 +267,7 @@ class MuonTest(parameterized.TestCase):
 
         self.assertEqual(muon_opt.num_ns_steps, num_ns_steps)
         self.assertEqual(muon_opt.coefficient_type, coefficient_type)
+        self.assertIsNone(muon_opt.custom_coefficient_sets)
         self.assertEqual(muon_opt.scale_mode, scale_mode)
         self.assertEqual(muon_opt.extra_scale_factor, extra_scale_factor)
         self.assertEqual(muon_opt.use_syrk, use_syrk)
@@ -275,6 +276,8 @@ class MuonTest(parameterized.TestCase):
             muon_opt.num_ns_steps = num_ns_steps
         with self.assertRaisesRegex(AttributeError, "Cannot set `coefficient_type`"):
             muon_opt.coefficient_type = coefficient_type
+        with self.assertRaisesRegex(AttributeError, "Cannot set `custom_coefficient_sets`"):
+            muon_opt.custom_coefficient_sets = None
         with self.assertRaisesRegex(AttributeError, "Cannot set `scale_mode`"):
             muon_opt.scale_mode = scale_mode
         with self.assertRaisesRegex(AttributeError, "Cannot set `extra_scale_factor`"):
@@ -339,6 +342,54 @@ class MuonTest(parameterized.TestCase):
         test_param = nn.Parameter(torch.randn(5, 7, dtype=torch.float32, device=self.device))
         with self.assertRaisesRegex(ValueError, "num_ns_steps must be at least 1"):
             muon.Muon([test_param], num_ns_steps=0)
+
+    def test_custom_coefficient_sets_match_newton_schulz(self) -> None:
+        """Test that Muon forwards custom_coefficient_sets to newton_schulz."""
+        shape = (33, 65)
+        custom_coefficient_sets = [(3.4445, -4.7750, 2.0315), (2.0, -1.5, 0.5)]
+        test_param = nn.Parameter(torch.randn(shape, dtype=torch.float32, device=self.device))
+        initial_param = test_param.data.clone()
+        test_param.grad = torch.randn_like(test_param)
+
+        muon_opt = muon.Muon(
+            [test_param],
+            lr=1.0,
+            momentum=0.0,
+            weight_decay=0.0,
+            fp32_matmul_prec="highest",
+            coefficient_type="custom",
+            custom_coefficient_sets=custom_coefficient_sets,
+            num_ns_steps=2,
+        )
+        self.assertEqual(muon_opt.custom_coefficient_sets, custom_coefficient_sets)
+        # editing the caller's list or the returned list must not change the coefficients in use
+        custom_coefficient_sets_arg = list(custom_coefficient_sets)
+        custom_coefficient_sets[0] = (1.0, 0.0, 0.0)
+        muon_opt.custom_coefficient_sets.clear()
+        self.assertEqual(muon_opt.custom_coefficient_sets, custom_coefficient_sets_arg)
+        custom_coefficient_sets = custom_coefficient_sets_arg
+        muon_opt.step()
+
+        expected_update = muon_utils.newton_schulz(
+            test_param.grad,
+            steps=2,
+            coefficient_type="custom",
+            custom_coefficient_sets=custom_coefficient_sets,
+        )
+        expected_update *= muon.get_muon_scale_factor(*shape) * muon_opt.extra_scale_factor
+        torch.testing.assert_close(test_param.data, initial_param - expected_update)
+
+    def test_custom_coefficient_type_without_sets_raises_value_error(self) -> None:
+        """Test that Muon rejects coefficient_type="custom" without custom_coefficient_sets at construction."""
+        test_param = nn.Parameter(torch.randn(5, 7, dtype=torch.float32, device=self.device))
+        with self.assertRaisesRegex(ValueError, "custom_coefficient_sets must be provided"):
+            muon.Muon([test_param], coefficient_type="custom")
+
+    def test_custom_coefficient_sets_with_builtin_type_raises_value_error(self) -> None:
+        """Test that Muon rejects custom_coefficient_sets that would be silently ignored."""
+        test_param = nn.Parameter(torch.randn(5, 7, dtype=torch.float32, device=self.device))
+        with self.assertRaisesRegex(ValueError, "only used when coefficient_type is 'custom'"):
+            muon.Muon([test_param], coefficient_type="quintic", custom_coefficient_sets=[(2.0, -1.5, 0.5)])
 
     def test_invalid_scale_mode_raises_value_error(self) -> None:
         """Test that get_muon_scale_factor raises ValueError for invalid mode."""

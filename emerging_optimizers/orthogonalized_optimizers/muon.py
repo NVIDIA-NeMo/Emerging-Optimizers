@@ -70,6 +70,8 @@ class Muon(OrthogonalizedOptimizer[HookStateT]):
         {_args_doc}
         coefficient_type: The type of coefficient set to use for the Newton-Schulz iteration. Can be one of
             ["simple", "quintic", "polar_express", "cans", "aol", "deepseekv4", "cubic5", "custom"].
+        custom_coefficient_sets: The ``(a, b, c)`` coefficient tuples used by the Newton-Schulz iteration when
+            ``coefficient_type`` is ``"custom"``. Required for, and only accepted with, ``"custom"``.
         num_ns_steps: The number of iteration steps to use in the Newton-Schulz iteration.
         scale_mode: The type of scale factor to use for the update. Defaults to "spectral" style scaling.
         extra_scale_factor: The additional scale factor to use for the update. Defaults to 0.2, following the recipe
@@ -89,6 +91,7 @@ class Muon(OrthogonalizedOptimizer[HookStateT]):
         weight_decay_method: WeightDecayT = "decoupled",
         fp32_matmul_prec: FP32MatmulPrecT = "medium",
         coefficient_type: NSCoeffT = "polar_express",
+        custom_coefficient_sets: list[tuple[float, float, float]] | None = None,
         num_ns_steps: int = 8,
         scale_mode: MuonScaleT = "spectral",
         extra_scale_factor: float = 0.2,
@@ -97,9 +100,20 @@ class Muon(OrthogonalizedOptimizer[HookStateT]):
     ) -> None:
         if num_ns_steps < 1:
             raise ValueError(f"num_ns_steps must be at least 1, got {num_ns_steps}")
+        if coefficient_type == "custom" and not custom_coefficient_sets:
+            raise ValueError("custom_coefficient_sets must be provided when coefficient_type is 'custom'.")
+        if coefficient_type != "custom" and custom_coefficient_sets is not None:
+            raise ValueError(
+                f"custom_coefficient_sets is only used when coefficient_type is 'custom', got '{coefficient_type}'."
+            )
 
         self._num_ns_steps = num_ns_steps
         self._coefficient_type = coefficient_type
+        if custom_coefficient_sets is not None:
+            # private copy so later edits to the caller's list (or the property's return value) can't change
+            # the coefficients the update uses
+            custom_coefficient_sets = list(custom_coefficient_sets)
+        self._custom_coefficient_sets = custom_coefficient_sets
         self._scale_mode = scale_mode
         self._extra_scale_factor = extra_scale_factor
 
@@ -131,6 +145,7 @@ class Muon(OrthogonalizedOptimizer[HookStateT]):
                 grad,
                 steps=num_ns_steps,
                 coefficient_type=coefficient_type,
+                custom_coefficient_sets=custom_coefficient_sets,
                 use_syrk=use_syrk,
             )
             scale_factor = get_muon_scale_factor(grad.size(-2), grad.size(-1), mode=scale_mode)
@@ -163,6 +178,16 @@ class Muon(OrthogonalizedOptimizer[HookStateT]):
     @coefficient_type.setter
     def coefficient_type(self, _value: NSCoeffT) -> None:
         raise AttributeError("Cannot set `coefficient_type` post-initialization.")
+
+    @property
+    def custom_coefficient_sets(self) -> list[tuple[float, float, float]] | None:
+        if self._custom_coefficient_sets is None:
+            return None
+        return list(self._custom_coefficient_sets)
+
+    @custom_coefficient_sets.setter
+    def custom_coefficient_sets(self, _value: list[tuple[float, float, float]] | None) -> None:
+        raise AttributeError("Cannot set `custom_coefficient_sets` post-initialization.")
 
     @property
     def scale_mode(self) -> MuonScaleT:
