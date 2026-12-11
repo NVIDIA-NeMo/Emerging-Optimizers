@@ -26,7 +26,7 @@ from emerging_optimizers import mixin as opt_mixin
 from emerging_optimizers import registry, utils
 from emerging_optimizers.legacy_soap import soap
 from emerging_optimizers.shampoo import precond_base
-from emerging_optimizers.utils import eig as eig_utils
+from emerging_optimizers.utils import linalg as linalg_utils
 
 
 __all__ = [
@@ -40,27 +40,12 @@ __all__ = [
 ]
 
 
-def _get_root_inverse_from_eigens(
-    eigvals: torch.Tensor,
-    eigvecs: torch.Tensor,
-    p_root_inv: float,
-    eps: float,
-) -> torch.Tensor:
-    # Eigh can sometime return negative values for numerical 0; clamping to 0 removes them
-    eigvals = eigvals.clamp_min(0)
-
-    # Tikhonov regularization
-    exp = 1.0 / p_root_inv
-    inv_root_scale = eigvals**exp / (eigvals ** (2 * exp) + eps ** (2 * exp))
-    return (eigvecs * inv_root_scale) @ eigvecs.mT
-
-
 class ShampooPreconditioner:
     """Per-parameter Shampoo preconditioner holding the Kronecker factors of one 2D parameter.
 
     Args:
         state: Per-parameter optimizer state holding ``L`` and ``R``.
-        p_root_inv: Inverse root order; each factor is applied as ``A^(-1/p_root_inv)``.
+        p_inv_root: Inverse root order; each factor is applied as ``A^(-1/p_inv_root)``.
         eps: Floor on the eigenvalue magnitudes before inversion.
     """
 
@@ -69,11 +54,11 @@ class ShampooPreconditioner:
     def __init__(
         self,
         state: dict,
-        p_root_inv: float,
+        p_inv_root: float,
         eps: float,
     ) -> None:
         self.kronecker_factor_pair = precond_base.TensorPair(state["L"], state["R"])
-        self.p_root_inv = p_root_inv
+        self.p_inv_root = p_inv_root
         self.eps = eps
 
     @staticmethod
@@ -151,7 +136,7 @@ class ShampooPreconditioner:
         self.update_kronecker_factors(grad, shampoo_beta)
 
     def precondition(self, x: torch.Tensor) -> torch.Tensor:
-        """Applies both root inverse to a matrix in the parameter basis.
+        """Applies both inverse roots to a matrix in the parameter basis.
 
         Args:
             x: Matrix in the parameter basis.
@@ -159,13 +144,15 @@ class ShampooPreconditioner:
         Returns:
             The preconditioned matrix, in the parameter basis.
         """
-        eigvals_L, eigvecs_L = eig_utils.eigh_with_fallback(self.kronecker_factor_pair.L)
-        eigvals_R, eigvecs_R = eig_utils.eigh_with_fallback(self.kronecker_factor_pair.R)
+        eigvals_L, eigvecs_L = linalg_utils.eigh_with_fallback(self.kronecker_factor_pair.L)
+        eigvals_R, eigvecs_R = linalg_utils.eigh_with_fallback(self.kronecker_factor_pair.R)
+        eigvals_L.clamp_min_(0)
+        eigvals_R.clamp_min_(0)
 
-        root_inv_L = _get_root_inverse_from_eigens(eigvals_L, eigvecs_L, self.p_root_inv, self.eps)
-        root_inv_R = _get_root_inverse_from_eigens(eigvals_R, eigvecs_R, self.p_root_inv, self.eps)
+        inv_root_L = linalg_utils.sym_inv_root_from_eigens(eigvals_L, eigvecs_L, self.p_inv_root, self.eps)
+        inv_root_R = linalg_utils.sym_inv_root_from_eigens(eigvals_R, eigvecs_R, self.p_inv_root, self.eps)
 
-        return root_inv_L @ x @ root_inv_R
+        return inv_root_L @ x @ inv_root_R
 
 
 class KlShampooPreconditioner(ShampooPreconditioner):
@@ -176,10 +163,10 @@ class KlShampooPreconditioner(ShampooPreconditioner):
     def __init__(
         self,
         state: dict,
-        p_root_inv: float,
+        p_inv_root: float,
         eps: float,
     ) -> None:
-        super().__init__(state, p_root_inv, eps)
+        super().__init__(state, p_inv_root, eps)
         self.eigenbasis_pair = precond_base.TensorPair(state["Q_L"], state["Q_R"])
         self.eigvals_pair = precond_base.TensorPair(state["eigvals_L"], state["eigvals_R"])
 
@@ -242,16 +229,18 @@ class KlShampooPreconditioner(ShampooPreconditioner):
 
     @override
     def precondition(self, x: torch.Tensor) -> torch.Tensor:
-        eigvals_L, eigvecs_L = eig_utils.eigh_with_fallback(self.kronecker_factor_pair.L)
-        eigvals_R, eigvecs_R = eig_utils.eigh_with_fallback(self.kronecker_factor_pair.R)
+        eigvals_L, eigvecs_L = linalg_utils.eigh_with_fallback(self.kronecker_factor_pair.L)
+        eigvals_R, eigvecs_R = linalg_utils.eigh_with_fallback(self.kronecker_factor_pair.R)
+        eigvals_L.clamp_min_(0)
+        eigvals_R.clamp_min_(0)
 
         self.eigenbasis_pair = precond_base.TensorPair(eigvecs_L, eigvecs_R)
         self.eigvals_pair = precond_base.TensorPair(eigvals_L, eigvals_R)
 
-        root_inv_L = _get_root_inverse_from_eigens(eigvals_L, eigvecs_L, self.p_root_inv, self.eps)
-        root_inv_R = _get_root_inverse_from_eigens(eigvals_R, eigvecs_R, self.p_root_inv, self.eps)
+        inv_root_L = linalg_utils.sym_inv_root_from_eigens(eigvals_L, eigvecs_L, self.p_inv_root, self.eps)
+        inv_root_R = linalg_utils.sym_inv_root_from_eigens(eigvals_R, eigvecs_R, self.p_inv_root, self.eps)
 
-        return root_inv_L @ x @ root_inv_R
+        return inv_root_L @ x @ inv_root_R
 
 
 ShampooScaleT = Literal["shape_scaling", "spectral", "unit_rms_norm"]
@@ -260,7 +249,7 @@ ShampooScaleT = Literal["shape_scaling", "spectral", "unit_rms_norm"]
 def get_shampoo_scale_factor(
     L: torch.Tensor,
     R: torch.Tensor,
-    p_root_inv: float,
+    p_inv_root: float,
     mode: ShampooScaleT = "spectral",
     *,
     kl_corrected: bool = False,
@@ -271,7 +260,7 @@ def get_shampoo_scale_factor(
     Args:
         L: Left Kronecker factor, ``size_out x size_out``.
         R: Right Kronecker factor, ``size_in x size_in``.
-        p_root_inv: Inverse root order applied to each Kronecker factor.
+        p_inv_root: Inverse root order applied to each Kronecker factor.
         mode: The mode to use for the scale.
         kl_corrected: Whether the Kronecker factors are KL-corrected.
         eps: Floor on the factor traces; use the preconditioner's ``eps``.
@@ -280,8 +269,8 @@ def get_shampoo_scale_factor(
         The scale factor for the update: a float when the trace exponent vanishes, otherwise a 0-d tensor.
     """
     size_out, size_in = L.shape[-1], R.shape[-1]
-    trace_exp = 1 / p_root_inv - (0.5 if kl_corrected else 0.25)
-    scale: float | torch.Tensor = (size_out * size_in) ** (0.5 - 1 / p_root_inv)
+    trace_exp = 1 / p_inv_root - (0.5 if kl_corrected else 0.25)
+    scale: float | torch.Tensor = (size_out * size_in) ** (0.5 - 1 / p_inv_root)
     if trace_exp != 0:
         scale = scale * (L.trace().clamp_min(eps) ** trace_exp) * (R.trace().clamp_min(eps) ** trace_exp)
 
@@ -313,7 +302,7 @@ class ShampooBase(optim.Optimizer, opt_mixin.WeightDecayMixin):
         shampoo_beta: Kronecker factor EMA coefficient.
         eps: Numerical epsilon
         weight_decay: Decoupled weight decay coefficient.
-        p_root_inv: Inverse root order applied to each Kronecker factor.
+        p_inv_root: Inverse root order applied to each Kronecker factor.
         scale_mode: The type of scale factor to use for the update, see :func:`get_shampoo_scale_factor`.
             ``None`` disables it.
 
@@ -334,12 +323,12 @@ class ShampooBase(optim.Optimizer, opt_mixin.WeightDecayMixin):
         eps: float = 1e-8,
         weight_decay: float = 0.01,
         *,
-        p_root_inv: float = 4,
+        p_inv_root: float = 4,
         scale_mode: ShampooScaleT | None = "spectral",
     ) -> None:
         self.eps = eps
         self.weight_decay_method = "decoupled"
-        self.p_root_inv = p_root_inv
+        self.p_inv_root = p_inv_root
         self.scale_mode = scale_mode
 
         utils.validate_common_hparams(
@@ -447,7 +436,7 @@ class ShampooBase(optim.Optimizer, opt_mixin.WeightDecayMixin):
                 grad = p.grad.to(torch.float32)
                 state = self.state[p]
 
-                preconditioner = self.PreconditionerCls(state, self.p_root_inv, self.eps)
+                preconditioner = self.PreconditionerCls(state, self.p_inv_root, self.eps)
 
                 scalar_update = self._scalar_update(grad, state["exp_avg"], momentum=group["momentum"])
 
@@ -465,7 +454,7 @@ class ShampooBase(optim.Optimizer, opt_mixin.WeightDecayMixin):
                     preconditioned_update = preconditioned_update * get_shampoo_scale_factor(
                         state["L"],
                         state["R"],
-                        self.p_root_inv,
+                        self.p_inv_root,
                         self.scale_mode,
                         kl_corrected=self.PreconditionerCls.kl_corrected,
                         eps=self.eps,
@@ -529,7 +518,7 @@ class KlShampoo(Shampoo):
         eps: float = 1e-8,
         weight_decay: float = 0.01,
         *,
-        p_root_inv: float = 2,
+        p_inv_root: float = 2,
         scale_mode: ShampooScaleT | None = "spectral",
     ) -> None:
         super().__init__(
@@ -539,6 +528,6 @@ class KlShampoo(Shampoo):
             shampoo_beta,
             eps,
             weight_decay,
-            p_root_inv=p_root_inv,
+            p_inv_root=p_inv_root,
             scale_mode=scale_mode,
         )

@@ -17,7 +17,7 @@ from typing import TypeAlias
 
 import torch
 
-from emerging_optimizers.utils import eig as eig_utils
+from emerging_optimizers.utils import linalg as linalg_utils
 
 
 TensorList: TypeAlias = list[torch.Tensor]
@@ -46,7 +46,7 @@ def get_eigenbasis_eigh(
     updated_eigvals_list: TensorList = []
 
     for kronecker_factor in kronecker_factor_list:
-        eigvals, eigenvectors = eig_utils.eigh_with_fallback(kronecker_factor, force_double=False)
+        eigvals, eigenvectors = linalg_utils.eigh_with_fallback(kronecker_factor, force_double=False)
         updated_eigvals_list.append(eigvals)
         updated_eigenbasis_list.append(eigenvectors)
 
@@ -98,7 +98,7 @@ def get_eigenbasis_qr(
     updated_eigenbasis_list: TensorList = []
     updated_eigvals_list: TensorList = []
     for kronecker_factor, eigenbasis in zip(kronecker_factor_list, eigenbasis_list, strict=True):
-        eigvals, eigenbasis = eig_utils.orthogonal_iteration(
+        eigvals, eigenbasis = linalg_utils.orthogonal_iteration(
             kronecker_factor=kronecker_factor,
             eigenbasis=eigenbasis,
             power_iter_steps=power_iter_steps,

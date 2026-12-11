@@ -388,7 +388,7 @@ def update_kronecker_factors_kl_shampoo(
         correction = (eigenbasis * scale_factor[None, :]) @ eigenbasis.T
 
         maybe_transpose_grad = grad.T if idx == 1 else grad
-        updates.append(utils.eig.conjugate(correction, maybe_transpose_grad))
+        updates.append(utils.linalg.conjugate(correction, maybe_transpose_grad))
 
     # Note that updates caculated in previous loop are in reverse order of the kronecker factor list they apply to
     for kronecker_factor, update in zip(kronecker_factor_list, updates[::-1], strict=True):

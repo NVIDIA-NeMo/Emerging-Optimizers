@@ -17,7 +17,7 @@ from typing import Generator, Literal
 
 import torch
 
-from .eig import *
+from .linalg import *
 
 
 __all__ = [

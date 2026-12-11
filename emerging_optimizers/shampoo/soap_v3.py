@@ -28,7 +28,7 @@ from emerging_optimizers import registry, utils
 from emerging_optimizers.legacy_soap import soap
 from emerging_optimizers.scalar_optimizers import update_functions
 from emerging_optimizers.shampoo.precond_base import SoapPreconditionerProtocol, TensorPair
-from emerging_optimizers.utils import eig as eig_utils
+from emerging_optimizers.utils import linalg as linalg_utils
 
 
 __all__ = [
@@ -122,8 +122,8 @@ class KlSoapPreconditioner:
         """
         with utils.fp32_matmul_precision("highest"):
             self.update_kronecker_factors(grad, shampoo_beta)
-        eigvals_L, Q_L = eig_utils.eigh_with_fallback(self.kronecker_factor_pair.L)
-        eigvals_R, Q_R = eig_utils.eigh_with_fallback(self.kronecker_factor_pair.R)
+        eigvals_L, Q_L = linalg_utils.eigh_with_fallback(self.kronecker_factor_pair.L)
+        eigvals_R, Q_R = linalg_utils.eigh_with_fallback(self.kronecker_factor_pair.R)
         self.eigenbasis_pair = TensorPair(Q_L, Q_R)
         self.eigvals_pair = TensorPair(eigvals_L, eigvals_R)
 
@@ -163,10 +163,10 @@ class KlSoapPreconditioner:
             exp_avg = self.project_out(self.exp_avg)
 
             # Update eigen bases
-            eigvals_L, Q_L = eig_utils.orthogonal_iteration(
+            eigvals_L, Q_L = linalg_utils.orthogonal_iteration(
                 self.kronecker_factor_pair.L, self.eigenbasis_pair.L, power_iter_steps=1
             )
-            eigvals_R, Q_R = eig_utils.orthogonal_iteration(
+            eigvals_R, Q_R = linalg_utils.orthogonal_iteration(
                 self.kronecker_factor_pair.R, self.eigenbasis_pair.R, power_iter_steps=1
             )
             self.eigenbasis_pair = TensorPair(Q_L, Q_R)
@@ -221,8 +221,8 @@ class ReklsPreconditioner(KlSoapPreconditioner):
             exp_avg = self.project_out(self.exp_avg)
 
             # Rebuild the eigen bases from the factors rather than refining the previous ones
-            eigvals_L, Q_L = eig_utils.eigh_with_fallback(self.kronecker_factor_pair.L)
-            eigvals_R, Q_R = eig_utils.eigh_with_fallback(self.kronecker_factor_pair.R)
+            eigvals_L, Q_L = linalg_utils.eigh_with_fallback(self.kronecker_factor_pair.L)
+            eigvals_R, Q_R = linalg_utils.eigh_with_fallback(self.kronecker_factor_pair.R)
             self.eigenbasis_pair = TensorPair(Q_L, Q_R)
             self.eigvals_pair = TensorPair(eigvals_L, eigvals_R)
 

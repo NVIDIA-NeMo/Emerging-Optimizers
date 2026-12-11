@@ -94,7 +94,7 @@ Run a single test class/method using absl conventions, e.g. `python tests/test_o
 - `riemannian_optimizers/` — `normalized_optimizer.py` (manifold-normalized updates; `oblique_sgd`, `oblique_adam`).
 - `contrib/` — contributed/experimental optimizers kept out of the registry (`muown.py`: `Muown`, a Muon variant).
 - `triton_kernels/syrk.py` — Triton SYRK kernel used to accelerate Gram-matrix computations in preconditioner updates. Triton is an optional/test-only dep; gate imports.
-- `utils/` — `eig.py` (eigendecomposition helpers), `modules.py`, and the `fp32_matmul_precision` context manager (sets `torch.set_float32_matmul_precision` for the duration of orthogonalization). `FP32MatmulPrecT = Literal["highest", "high", "medium"]` is the canonical type alias.
+- `utils/` — `linalg.py` (eigendecomposition helpers and matrix inverse roots), `modules.py`, and the `fp32_matmul_precision` context manager (sets `torch.set_float32_matmul_precision` for the duration of orthogonalization). `FP32MatmulPrecT = Literal["highest", "high", "medium"]` is the canonical type alias.
 
 ### Subclassing pattern (orthogonalized optimizers)
 
