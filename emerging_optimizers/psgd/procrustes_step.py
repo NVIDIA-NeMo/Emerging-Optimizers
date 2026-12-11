@@ -71,6 +71,9 @@ def procrustes_step(
             tr_RRRQ = torch.trace(RRRQ)
             # for a 3rd order expansion, we take the larger root of the cubic.
             _step_size = (-tr_RRQ - torch.sqrt(tr_RRQ * tr_RRQ - 1.5 * tr_RQ * tr_RRRQ)) / (0.75 * tr_RRRQ)
+            # tr_RQ > 0 and tr_RRRQ < 0 hold unless Q is symmetric up to machine precision. Then R is zero,
+            # the root above is 0 / 0, and there is no rotation to apply, so take a zero step instead of NaN.
+            _step_size = torch.where((tr_RQ > 0) & (tr_RRRQ < 0), _step_size, 0.0)
             step_size = torch.clamp(_step_size, max=max_step_size).item()
             # Q += step_size * (RQ + 0.5 * step_size * (RRQ + 0.25 * step_size * RRRQ))
             Q = torch.add(
