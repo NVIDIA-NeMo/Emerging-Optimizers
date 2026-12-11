@@ -338,8 +338,8 @@ class ShampooBase(optim.Optimizer, opt_mixin.WeightDecayMixin):
             shampoo_beta=shampoo_beta,
             eps=eps,
         )
-        if p_root_inv <= 0 or round(p_root_inv) != p_root_inv:
-            raise ValueError(f"p_root_inv must be positive integer, got {p_root_inv}")
+        if p_inv_root <= 0 or round(p_inv_root) != p_inv_root:
+            raise ValueError(f"p_inv_root must be positive integer, got {p_inv_root}")
 
         defaults = {
             "lr": lr,
