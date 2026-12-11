@@ -16,10 +16,10 @@ import torch
 from torch import Tensor
 
 
-__all__ = ["mat_4th_root_inv_via_scaled_cans", "mat_root_inv_via_scaled_cans"]
+__all__ = ["inv_root_from_eigens", "mat_inv_4th_root_via_scaled_cans", "mat_inv_sqrt_via_scaled_cans"]
 
 
-def mat_root_inv_via_scaled_cans(
+def mat_inv_sqrt_via_scaled_cans(
     x: Tensor,
     eps: float = 1e-12,
 ) -> Tensor:
@@ -97,7 +97,7 @@ def mat_root_inv_via_scaled_cans(
     return result if is_batched else result.squeeze(0)
 
 
-def mat_4th_root_inv_via_scaled_cans(
+def mat_inv_4th_root_via_scaled_cans(
     x: Tensor,
     eps: float = 1e-12,
 ) -> Tensor:
@@ -107,7 +107,7 @@ def mat_4th_root_inv_via_scaled_cans(
     polynomials ``q(m) = beta + alpha * m``, so ``Z`` converges to the inverse fourth root of the
     normalized input. The ten-step schedule was derived by a greedy per-step interval-ratio
     optimization for normalized eigenvalues in ``[1e-7, 1]``.
-    Like :func:`mat_root_inv_via_scaled_cans`, it normalizes with the matrix infinity norm rather
+    Like :func:`mat_inv_sqrt_via_scaled_cans`, it normalizes with the matrix infinity norm rather
     than the exact spectral norm. The infinity norm is an inexpensive upper bound, but can
     conservatively scale matrices whose rows contain substantial cancellation and consequently
     slow convergence for their smallest eigenvalues.
@@ -175,8 +175,32 @@ def mat_4th_root_inv_via_scaled_cans(
     return result if is_batched else result.squeeze(0)
 
 
-def inv_root_via_eigh(x: Tensor, p_root_inv: float = 2, eps: float = 1e-12) -> Tensor:
-    """Compute inverse roots ``x^(-1/p_root_inv)`` of a symmetric matrix by eigh"""
-    w, V = torch.linalg.eigh(x)
+def inv_root_from_eigens(
+    eigvals: Tensor,
+    eigvecs: Tensor,
+    p_inv_root: float,
+    eps: float,
+) -> Tensor:
+    """Compute a Tikhonov-regularized inverse root ``A^(-1/p_inv_root)`` from an eigendecomposition.
 
-    return (V * w.clamp_min(eps).pow(-1.0 / p_root_inv)) @ V.mT
+    For ``A = V diag(w) V^T``, each eigenvalue ``w`` is mapped to ``w^(1/p) / (w^(2/p) + eps^(2/p))``
+    with ``p = p_inv_root``. This approaches ``w^(-1/p)`` for ``w >> eps`` and goes to zero for
+    ``w << eps``. Negative eigenvalues are clamped to zero first.
+
+    Args:
+        eigvals: Eigenvalues of a symmetric positive semi-definite matrix, shape ``(n,)``.
+        eigvecs: Corresponding eigenvectors as columns, shape ``(n, n)``, as returned by
+            :func:`torch.linalg.eigh`.
+        p_inv_root: Inverse root order ``p``.
+        eps: Tikhonov regularization scale, in units of the eigenvalues.
+
+    Returns:
+        The regularized inverse root, shape ``(n, n)``.
+    """
+    # Eigh can sometime return negative values for numerical 0; clamping to 0 removes them
+    eigvals = eigvals.clamp_min(0)
+
+    # Tikhonov regularization
+    exp = 1.0 / p_inv_root
+    inv_root_scale = eigvals**exp / (eigvals ** (2 * exp) + eps ** (2 * exp))
+    return (eigvecs * inv_root_scale) @ eigvecs.mT

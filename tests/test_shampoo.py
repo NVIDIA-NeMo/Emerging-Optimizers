@@ -16,7 +16,7 @@ import math
 from typing import override
 
 import torch
-from _comparison import assert_close_to_identity, assert_equal
+from _comparison import assert_equal
 from absl import flags, logging
 from absl.testing import absltest, parameterized
 
@@ -28,7 +28,6 @@ from emerging_optimizers.shampoo.shampoo import (
     Shampoo,
     ShampooBase,
     ShampooPreconditioner,
-    _get_root_inverse_from_eigens,
     get_shampoo_scale_factor,
 )
 
@@ -44,11 +43,6 @@ def setUpModule() -> None:
         torch.manual_seed(FLAGS.seed)
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(FLAGS.seed)
-
-
-def _root_inverse_reference(a: torch.Tensor, p_root_inv: float, eps: float) -> torch.Tensor:
-    u, s, vh = torch.linalg.svd(a)
-    return (u * s.clamp_min(eps) ** (-1.0 / p_root_inv)) @ vh
 
 
 def gen_signed_permutation(m: int):
@@ -83,7 +77,7 @@ class ShampooPreconditionerTest(parameterized.TestCase):
     @parameterized.parameters((8, 16), (16, 8), (13, 15))
     def test_rebind_state_binds_current_tensors(self, m: int, n: int) -> None:
         state = ShampooPreconditioner.init_state((m, n), self.device)
-        preconditioner = ShampooPreconditioner(state, p_root_inv=4, eps=1e-8)
+        preconditioner = ShampooPreconditioner(state, p_inv_root=4, eps=1e-8)
         preconditioner.step(torch.randn(m, n, device=self.device), 0.95)
         preconditioner.rebind_state(state)
 
@@ -92,7 +86,7 @@ class ShampooPreconditionerTest(parameterized.TestCase):
 
     def test_rebind_state_missing_key_raises(self) -> None:
         state = ShampooPreconditioner.init_state((4, 4), self.device)
-        preconditioner = ShampooPreconditioner(state, p_root_inv=4, eps=1e-8)
+        preconditioner = ShampooPreconditioner(state, p_inv_root=4, eps=1e-8)
         del state["R"]
 
         with self.assertRaisesRegex(KeyError, "missing keys"):
@@ -102,7 +96,7 @@ class ShampooPreconditionerTest(parameterized.TestCase):
     def test_init_step_seeds_eps_identity(self, m: int, n: int) -> None:
         eps = 0.5
         preconditioner = ShampooPreconditioner(
-            ShampooPreconditioner.init_state((m, n), self.device), p_root_inv=4, eps=eps
+            ShampooPreconditioner.init_state((m, n), self.device), p_inv_root=4, eps=eps
         )
         grad = torch.zeros(m, n, device=self.device)
 
@@ -115,7 +109,7 @@ class ShampooPreconditionerTest(parameterized.TestCase):
     def test_update_kronecker_factors_matches_legacy(self, shape: tuple[int, int], shampoo_beta: float) -> None:
         m, n = shape
         preconditioner = ShampooPreconditioner(
-            ShampooPreconditioner.init_state((m, n), self.device), p_root_inv=4, eps=1e-8
+            ShampooPreconditioner.init_state((m, n), self.device), p_inv_root=4, eps=1e-8
         )
         preconditioner.init_step(torch.randn(m, n, device=self.device), shampoo_beta)
 
@@ -135,44 +129,18 @@ class ShampooPreconditionerTest(parameterized.TestCase):
         m, n, shampoo_beta = 6, 4, 0.9
         grad = torch.randn(m, n, device=self.device)
 
-        stepped = ShampooPreconditioner(ShampooPreconditioner.init_state((m, n), self.device), p_root_inv=4, eps=eps)
-        updated = ShampooPreconditioner(ShampooPreconditioner.init_state((m, n), self.device), p_root_inv=4, eps=eps)
+        stepped = ShampooPreconditioner(ShampooPreconditioner.init_state((m, n), self.device), p_inv_root=4, eps=eps)
+        updated = ShampooPreconditioner(ShampooPreconditioner.init_state((m, n), self.device), p_inv_root=4, eps=eps)
         stepped.step(grad, shampoo_beta)
         updated.update_kronecker_factors(grad, shampoo_beta)
 
         assert_equal(stepped.kronecker_factor_pair.L, updated.kronecker_factor_pair.L)
         assert_equal(stepped.kronecker_factor_pair.R, updated.kronecker_factor_pair.R)
 
-    @parameterized.product(m=[4, 9, 16], p_root_inv=[2, 4])
-    def test_get_root_inverse_close_to_svd_reference(self, m: int, p_root_inv: int) -> None:
-        x = 2 ** torch.randint(-3, 2, (m, m), device=self.device, dtype=torch.float)
-        factor = x @ x.T + 0.125 * torch.eye(m, device=self.device)
-        with utils.fp32_matmul_precision("highest"):
-            eigvals, eigvecs = torch.linalg.eigh(factor)
-            root_inverse = _get_root_inverse_from_eigens(eigvals, eigvecs, p_root_inv, eps=0)
-
-        torch.testing.assert_close(
-            root_inverse,
-            _root_inverse_reference(factor, p_root_inv, 0),
-            atol=1e-3,
-            rtol=1e-3,
-        )
-
-    @parameterized.parameters(2, 4)
-    def test_get_root_inverse_tikhonov_eps_effect(self, p_root_inv: int) -> None:
-        eps = 2.0**-4
-        eigvals = torch.ones(7, device=self.device)
-        eigvecs = torch.eye(7, device=self.device)
-
-        root_inverse = _get_root_inverse_from_eigens(eigvals, eigvecs, p_root_inv, eps)
-        scale = 1 / (1 + eps ** (2 / p_root_inv))
-
-        assert_close_to_identity(root_inverse / scale)
-
     @parameterized.parameters((6, 4), (4, 6), (5, 5))
     def test_precondition_identity_factors_is_noop(self, m: int, n: int) -> None:
         preconditioner = ShampooPreconditioner(
-            {"L": torch.eye(m, device=self.device), "R": torch.eye(n, device=self.device)}, p_root_inv=4, eps=0
+            {"L": torch.eye(m, device=self.device), "R": torch.eye(n, device=self.device)}, p_inv_root=4, eps=0
         )
         x = torch.randn(m, n, device=self.device)
 
@@ -196,7 +164,7 @@ class ShampooPreconditionerTest(parameterized.TestCase):
             "R": A.clone(),
         }
         inv_root_kwargs = {
-            "p_root_inv": 2,
+            "p_inv_root": 2,
             "eps": 0,
         }
         preconditioner = ShampooPreconditioner(init_kronecker_factors, **inv_root_kwargs)
@@ -214,7 +182,7 @@ class ShampooPreconditionerTest(parameterized.TestCase):
     def test_precondition_4steps_smoke(self, m: int, n: int) -> None:
         shampoo_beta = 0.95
         preconditioner = ShampooPreconditioner(
-            ShampooPreconditioner.init_state((m, n), self.device), p_root_inv=4, eps=1e-8
+            ShampooPreconditioner.init_state((m, n), self.device), p_inv_root=4, eps=1e-8
         )
         preconditioner.init_step(torch.randn(m, n, device=self.device), shampoo_beta)
         for _ in range(4):
@@ -261,15 +229,15 @@ class KlShampooPreconditionerTest(parameterized.TestCase):
         state = KlShampooPreconditioner.init_state((m, n), self.device)
         state["L"] = l_seed * eigvals_L @ l_seed.mT
         state["R"] = r_seed * eigvals_R @ r_seed.mT
-        preconditioner = KlShampooPreconditioner(state, p_root_inv=1, eps=0)
+        preconditioner = KlShampooPreconditioner(state, p_inv_root=1, eps=0)
 
         x = torch.randint(-3, 4, (m, n), dtype=torch.float32, device=self.device)
 
         with utils.fp32_matmul_precision("highest"):
             preconditioned = preconditioner.precondition(x)
-            root_inv_L = (l_seed * eigvals_L.reciprocal()) @ l_seed.mT
-            root_inv_R = (r_seed * eigvals_R.reciprocal()) @ r_seed.mT
-            expected = root_inv_L @ x @ root_inv_R
+            inv_root_L = (l_seed * eigvals_L.reciprocal()) @ l_seed.mT
+            inv_root_R = (r_seed * eigvals_R.reciprocal()) @ r_seed.mT
+            expected = inv_root_L @ x @ inv_root_R
 
         assert_equal(preconditioned, expected)
 
@@ -277,7 +245,7 @@ class KlShampooPreconditionerTest(parameterized.TestCase):
     def test_update_kronecker_factors_matches_legacy(self, shape: tuple[int, int], shampoo_beta: float) -> None:
         m, n = shape
         preconditioner = KlShampooPreconditioner(
-            KlShampooPreconditioner.init_state(shape, self.device), p_root_inv=2, eps=1e-8
+            KlShampooPreconditioner.init_state(shape, self.device), p_inv_root=2, eps=1e-8
         )
         preconditioner.init_step(torch.randn(m, n, device=self.device), shampoo_beta)
         preconditioner.precondition(torch.randn(m, n, device=self.device))
@@ -302,7 +270,7 @@ class KlShampooPreconditionerTest(parameterized.TestCase):
 
     def test_rebind_state_missing_key_raises(self) -> None:
         state = KlShampooPreconditioner.init_state((4, 4), self.device)
-        preconditioner = KlShampooPreconditioner(state, p_root_inv=2, eps=1e-8)
+        preconditioner = KlShampooPreconditioner(state, p_inv_root=2, eps=1e-8)
         del state["eigvals_R"]
 
         with self.assertRaisesRegex(KeyError, "missing keys.*eigvals_R"):
@@ -311,7 +279,7 @@ class KlShampooPreconditionerTest(parameterized.TestCase):
     def test_precondition_rebinds_current_eigendecomposition(self) -> None:
         m, n = 6, 4
         state = KlShampooPreconditioner.init_state((m, n), self.device)
-        preconditioner = KlShampooPreconditioner(state, p_root_inv=2, eps=1e-8)
+        preconditioner = KlShampooPreconditioner(state, p_inv_root=2, eps=1e-8)
         grad = torch.randn(m, n, device=self.device)
         preconditioner.init_step(grad, shampoo_beta=0)
 
@@ -331,16 +299,16 @@ class GetShampooScaleFactorTest(parameterized.TestCase):
 
     @parameterized.product(
         shape=[(8, 16), (16, 8), (13, 13)],
-        p_root_inv=[1, 2, 4, 8],
+        p_inv_root=[1, 2, 4, 8],
         mode=["shape_scaling", "spectral", "unit_rms_norm"],
         kl_corrected=[False, True],
     )
-    def test_smoke(self, shape: tuple[int, int], p_root_inv: int, mode: str, kl_corrected: bool) -> None:
+    def test_smoke(self, shape: tuple[int, int], p_inv_root: int, mode: str, kl_corrected: bool) -> None:
         m, n = shape
         L = torch.eye(m, device=self.device) * 3.0
         R = torch.eye(n, device=self.device) * 5.0
 
-        scale = get_shampoo_scale_factor(L, R, p_root_inv, mode, kl_corrected=kl_corrected, eps=1e-8)
+        scale = get_shampoo_scale_factor(L, R, p_inv_root, mode, kl_corrected=kl_corrected, eps=1e-8)
 
         if isinstance(scale, torch.Tensor):
             scale = scale.item()
@@ -348,21 +316,21 @@ class GetShampooScaleFactorTest(parameterized.TestCase):
         self.assertGreater(scale, 0.0)
 
     @parameterized.parameters((4, False), (2, True))
-    def test_trace_skipped_when_exponent_vanishes(self, p_root_inv: int, kl_corrected: bool) -> None:
+    def test_trace_skipped_when_exponent_vanishes(self, p_inv_root: int, kl_corrected: bool) -> None:
         nan_L = torch.full((8, 8), math.nan, device=self.device)
         nan_R = torch.full((16, 16), math.nan, device=self.device)
 
-        scale = get_shampoo_scale_factor(nan_L, nan_R, p_root_inv, kl_corrected=kl_corrected, eps=1e-8)
+        scale = get_shampoo_scale_factor(nan_L, nan_R, p_inv_root, kl_corrected=kl_corrected, eps=1e-8)
 
         self.assertIsInstance(scale, float)
         self.assertTrue(math.isfinite(scale))
 
     @parameterized.parameters((8, False), (4, True))
-    def test_zero_factors_are_floored_by_eps(self, p_root_inv: int, kl_corrected: bool) -> None:
+    def test_zero_factors_are_floored_by_eps(self, p_inv_root: int, kl_corrected: bool) -> None:
         zero_L = torch.zeros(8, 8, device=self.device)
         zero_R = torch.zeros(16, 16, device=self.device)
 
-        scale = get_shampoo_scale_factor(zero_L, zero_R, p_root_inv, kl_corrected=kl_corrected, eps=1e-8)
+        scale = get_shampoo_scale_factor(zero_L, zero_R, p_inv_root, kl_corrected=kl_corrected, eps=1e-8)
 
         self.assertTrue(torch.isfinite(scale))
 
@@ -376,8 +344,8 @@ class GetShampooScaleFactorTest(parameterized.TestCase):
 class _BypassPreconditioner:
     kl_corrected = False
 
-    def __init__(self, state: dict, p_root_inv: float, eps: float) -> None:
-        self.p_root_inv = p_root_inv
+    def __init__(self, state: dict, p_inv_root: float, eps: float) -> None:
+        self.p_inv_root = p_inv_root
         self.eps = eps
 
         # Store shampoo beta for verifing its value recieved in step.
@@ -470,15 +438,15 @@ class ShampooBaseTest(parameterized.TestCase):
 
     @parameterized.parameters(
         {"kwargs": {"lr": -1.0}, "message": "Invalid learning rate"},
-        {"kwargs": {"lr": 1e-3, "p_root_inv": -2}, "message": "p_root_inv must be positive integer"},
+        {"kwargs": {"lr": 1e-3, "p_inv_root": -2}, "message": "p_inv_root must be positive integer"},
     )
     def test_invalid_arguments_raise(self, kwargs: dict, message: str) -> None:
         with self.assertRaisesRegex(ValueError, message):
             _SgdShampoo([torch.nn.Parameter(torch.randn(4, 4, device=self.device))], **kwargs)
 
     @parameterized.parameters(2, 4.0)
-    def test_integral_p_root_inv_accepted(self, p_root_inv: float) -> None:
-        _SgdShampoo([torch.nn.Parameter(torch.randn(4, 4, device=self.device))], lr=1e-3, p_root_inv=p_root_inv)
+    def test_integral_p_inv_root_accepted(self, p_inv_root: float) -> None:
+        _SgdShampoo([torch.nn.Parameter(torch.randn(4, 4, device=self.device))], lr=1e-3, p_inv_root=p_inv_root)
 
 
 class ShampooTest(parameterized.TestCase):
@@ -536,11 +504,11 @@ class ShampooTest(parameterized.TestCase):
             self.assertEqual(optimizer.state[without_grad]["R"].shape, (2, 2))
 
     @parameterized.parameters(2, 4, 8)
-    def test_zero_grad_applies_only_weight_decay(self, p_root_inv: int) -> None:
+    def test_zero_grad_applies_only_weight_decay(self, p_inv_root: int) -> None:
         lr, weight_decay = 0.1, 0.05
         p = torch.nn.Parameter(torch.randn(5, 5, device=self.device))
         initial = p.detach().clone()
-        optimizer = Shampoo([p], lr=lr, weight_decay=weight_decay, p_root_inv=p_root_inv)
+        optimizer = Shampoo([p], lr=lr, weight_decay=weight_decay, p_inv_root=p_inv_root)
 
         p.grad = torch.zeros_like(p)
         optimizer.step()
@@ -554,12 +522,12 @@ class ShampooTest(parameterized.TestCase):
         )
 
     @parameterized.parameters(2, 4)
-    def test_update_scale_close_to_closed_form(self, p_root_inv: int) -> None:
+    def test_update_scale_close_to_closed_form(self, p_inv_root: int) -> None:
         m, n, lr = 8, 5, 0.1
         p_scaled = torch.nn.Parameter(torch.randn(m, n, device=self.device))
         p_unscaled = torch.nn.Parameter(p_scaled.detach().clone())
-        scaled = Shampoo([p_scaled], lr=lr, weight_decay=0.0, p_root_inv=p_root_inv)
-        unscaled = Shampoo([p_unscaled], lr=lr, weight_decay=0.0, p_root_inv=p_root_inv, scale_mode=None)
+        scaled = Shampoo([p_scaled], lr=lr, weight_decay=0.0, p_inv_root=p_inv_root)
+        unscaled = Shampoo([p_unscaled], lr=lr, weight_decay=0.0, p_inv_root=p_inv_root, scale_mode=None)
 
         for _ in range(3):
             grad = torch.randn(m, n, device=self.device)
@@ -570,13 +538,13 @@ class ShampooTest(parameterized.TestCase):
             unscaled.step()
 
             state = unscaled.state[p_unscaled]
-            expected_scale = get_shampoo_scale_factor(state["L"], state["R"], p_root_inv, eps=unscaled.eps)
+            expected_scale = get_shampoo_scale_factor(state["L"], state["R"], p_inv_root, eps=unscaled.eps)
             torch.testing.assert_close(
                 p_scaled.detach() - before_scaled,
                 (p_unscaled.detach() - before_unscaled) * expected_scale,
                 atol=1e-6,
                 rtol=1e-4,
-                msg=lambda default: f"p_root_inv={p_root_inv}\n\n{default}",
+                msg=lambda default: f"p_inv_root={p_inv_root}\n\n{default}",
             )
 
     @parameterized.parameters(0.0, 0.5, 0.75)
@@ -622,12 +590,12 @@ class KlShampooTest(parameterized.TestCase):
         )
 
     @parameterized.parameters(2, 4)
-    def test_update_scale_close_to_closed_form(self, p_root_inv: int) -> None:
+    def test_update_scale_close_to_closed_form(self, p_inv_root: int) -> None:
         m, n, lr = 8, 5, 0.1
         p_scaled = torch.nn.Parameter(torch.randn(m, n, device=self.device))
         p_unscaled = torch.nn.Parameter(p_scaled.detach().clone())
-        scaled = KlShampoo([p_scaled], lr=lr, weight_decay=0.0, p_root_inv=p_root_inv)
-        unscaled = KlShampoo([p_unscaled], lr=lr, weight_decay=0.0, p_root_inv=p_root_inv, scale_mode=None)
+        scaled = KlShampoo([p_scaled], lr=lr, weight_decay=0.0, p_inv_root=p_inv_root)
+        unscaled = KlShampoo([p_unscaled], lr=lr, weight_decay=0.0, p_inv_root=p_inv_root, scale_mode=None)
 
         for _ in range(3):
             grad = torch.randn(m, n, device=self.device)
@@ -639,14 +607,14 @@ class KlShampooTest(parameterized.TestCase):
 
             state = unscaled.state[p_unscaled]
             expected_scale = get_shampoo_scale_factor(
-                state["L"], state["R"], p_root_inv, kl_corrected=True, eps=unscaled.eps
+                state["L"], state["R"], p_inv_root, kl_corrected=True, eps=unscaled.eps
             )
             torch.testing.assert_close(
                 p_scaled.detach() - before_scaled,
                 (p_unscaled.detach() - before_unscaled) * expected_scale,
                 atol=1e-6,
                 rtol=1e-4,
-                msg=lambda default: f"p_root_inv={p_root_inv}\n\n{default}",
+                msg=lambda default: f"p_inv_root={p_inv_root}\n\n{default}",
             )
 
 

@@ -55,8 +55,8 @@ emerging_optimizers.shampoo.precond_base
 .. automodule:: emerging_optimizers.shampoo.precond_base
     :members:
 
-emerging_optimizers.shampoo.matrix_root_inverse_utils
+emerging_optimizers.shampoo.matrix_inverse_root_utils
 =====================================================
-.. automodule:: emerging_optimizers.shampoo.matrix_root_inverse_utils
+.. automodule:: emerging_optimizers.shampoo.matrix_inverse_root_utils
     :members:
 ```
