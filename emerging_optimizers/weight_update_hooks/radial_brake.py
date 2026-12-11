@@ -16,6 +16,8 @@ import math
 
 import torch
 
+from emerging_optimizers import utils
+
 
 __all__ = ["RadialBrakeHook"]
 
@@ -55,7 +57,7 @@ class RadialBrakeHook:
         self.eps = eps
 
     def _norm_or_zero(self, tensor: torch.Tensor) -> torch.Tensor:
-        norm = torch.linalg.vector_norm(tensor, dtype=torch.float32)
+        norm = utils.fnorm(tensor)
         return torch.where(norm < self.eps, torch.zeros_like(norm), norm)
 
     def pre_weight_update_inplace(
