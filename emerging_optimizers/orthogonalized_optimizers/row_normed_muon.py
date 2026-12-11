@@ -40,6 +40,7 @@
 
 import inspect
 import math
+from typing import Literal, override
 
 import torch
 from torch.optim.optimizer import ParamsT
@@ -54,7 +55,25 @@ from emerging_optimizers.weight_update_hooks import WeightUpdateHook
 from emerging_optimizers.weight_update_hooks.base import HookStateT
 
 
-__all__ = ["Aurora"]
+__all__ = ["RowNormedMuon"]
+
+RowPolicyT = Literal["aurora", "sparrow"]
+
+
+@torch.compile
+def _normalize_sparrow_rows(momentum: torch.Tensor, radius: float, *, eps: float) -> torch.Tensor:
+    norms = torch.linalg.vector_norm(momentum, dim=-1, keepdim=True)
+    return (radius * momentum) / norms.clamp_min(eps)
+
+
+@torch.compile
+def _clip_sparrow_rows_inplace(update: torch.Tensor, radius: float, *, eps: float) -> None:
+    norms = torch.linalg.vector_norm(update, dim=-1, keepdim=True)
+    update.mul_((radius / norms.clamp_min(eps)).clamp(max=1.0))
+
+
+def _sparrow_row_radius(rows: int, cols: int, *, extra_scale_factor: float) -> float:
+    return (extra_scale_factor * get_muon_scale_factor(rows, cols)) * math.sqrt(cols / rows)
 
 
 @torch.compile
@@ -89,14 +108,14 @@ def _refine_rows(
     return diagonal, momentum * diagonal
 
 
-@registry.register_optimizer("aurora")
-class Aurora(OrthogonalizedOptimizer[HookStateT]):
-    """Orthogonalized optimizer with Aurora row balancing for tall matrix updates.
+@registry.register_optimizer("row_normed_muon")
+class RowNormedMuon(OrthogonalizedOptimizer[HookStateT]):
+    """Row-normed Muon with Aurora or Sparrow updates for tall matrices.
 
     Supplies ``scaled_orthogonalize_fn`` to :class:`OrthogonalizedOptimizer`, retaining its momentum,
-    weight decay, hooks, and state. Tall updates use a diagonal row preconditioner, refined between
+    weight decay, hooks, and state. By default tall updates use a diagonal row preconditioner, refined between
     Newton-Schulz solves of the original momentum. Square and wide updates retain the Muon path.
-    Uses Polar Express with Muon's spectral scale and 0.2 multiplier, applied once after refinement.
+    Uses Polar Express with Muon's spectral scale and a configurable update multiplier.
     Parameters must be complete, unsharded 2D FP32 matrices. No persistent tensor state is added.
 
     Args:
@@ -107,10 +126,20 @@ class Aurora(OrthogonalizedOptimizer[HookStateT]):
         eps: Relative row L2 norm floor; defaults to ``1e-6``. Each balancing stage floors
             row norms at ``eps * mean(row_norms)`` for that matrix. Must be finite and in
             the normal FP32 range. Exact zero rows and all-zero matrices remain zero.
+        row_policy: Row update rule for all tall matrices in this optimizer. The default ``"aurora"``
+            uses diagonal refinement. The ``"sparrow"`` policy normalizes momentum rows, runs one polar solve,
+            then clips the scaled update rows using Sparrow's shape-dependent row radius and absolute norm floor.
+            ``num_aurora_steps``, ``aurora_beta`` and ``eps`` apply only to ``"aurora"``.
+        extra_scale_factor: Multiplier on Muon's spectral scale for all updates, including the
+            ``"sparrow"`` row radius. Defaults to ``0.2``.
+        gate_eps: Absolute row L2 norm floor for both momentum normalization and update clipping
+            under ``"sparrow"``. Defaults to ``1e-12``.
 
     References:
         - Aurora's released optimizer implementation.
           [`GitHub <https://github.com/tilde-research/aurora-release/blob/12e30810e1a2226fba77dcb7d6e23f3c4c79726b/src/aurora.py>`_]
+        - Thomas Pethick, Sparrow, equation (16), candidate U3.
+          [`arXiv:2611.31513 <https://arxiv.org/abs/2611.31513>`_]
     """
 
     def __init__(
@@ -128,6 +157,9 @@ class Aurora(OrthogonalizedOptimizer[HookStateT]):
         aurora_beta: float = 0.5,
         eps: float = 1e-6,
         weight_update_hook: WeightUpdateHook[HookStateT] | None = None,
+        row_policy: RowPolicyT = "aurora",
+        extra_scale_factor: float = 0.2,
+        gate_eps: float = 1e-12,
     ) -> None:
         if num_ns_steps < 1:
             raise ValueError(f"num_ns_steps must be at least 1, got {num_ns_steps}")
@@ -135,28 +167,43 @@ class Aurora(OrthogonalizedOptimizer[HookStateT]):
             raise ValueError(f"num_aurora_steps must be a positive integer, got {num_aurora_steps}")
         if not 0.0 < aurora_beta <= 1.0:
             raise ValueError(f"aurora_beta must be in (0, 1], got {aurora_beta}")
+        if row_policy not in ("aurora", "sparrow"):
+            raise ValueError(f"Unknown row_policy {row_policy!r}. Expected 'aurora' or 'sparrow'.")
         fp32 = torch.finfo(torch.float32)
         if not math.isfinite(eps) or not fp32.tiny <= eps <= fp32.max:
             raise ValueError(f"eps must be finite and in the normal FP32 range [{fp32.tiny}, {fp32.max}], got {eps}")
+        if not 0.0 <= extra_scale_factor <= fp32.max:
+            raise ValueError(f"extra_scale_factor must be nonnegative and finite in FP32, got {extra_scale_factor}")
+        if not fp32.tiny <= gate_eps <= fp32.max:
+            raise ValueError(f"gate_eps must be in the positive normal FP32 range, got {gate_eps}")
 
         self._num_ns_steps = num_ns_steps
         self._num_aurora_steps = num_aurora_steps
         self._aurora_beta = aurora_beta
         self._eps = eps
+        self._row_policy = row_policy
+        self._extra_scale_factor = extra_scale_factor
+        self._gate_eps = gate_eps
+
+        def polar(matrix: torch.Tensor) -> torch.Tensor:
+            return muon_utils.newton_schulz(matrix, steps=num_ns_steps, coefficient_type="polar_express")
 
         def scaled_orthogonalize_fn(momentum: torch.Tensor) -> torch.Tensor:
             rows, cols = momentum.shape[-2:]
-            preconditioned = momentum
-            if rows > cols:
-                momentum, diagonal, preconditioned = _precondition_rows(momentum, eps=eps)
-            update = muon_utils.newton_schulz(preconditioned, steps=num_ns_steps, coefficient_type="polar_express")
-            if rows > cols:
-                for _ in range(1, num_aurora_steps):
-                    diagonal, preconditioned = _refine_rows(momentum, update, diagonal, beta=aurora_beta, eps=eps)
-                    update = muon_utils.newton_schulz(
-                        preconditioned, steps=num_ns_steps, coefficient_type="polar_express"
-                    )
-            return update * get_muon_scale_factor(rows, cols) * 0.2
+            scale = get_muon_scale_factor(rows, cols)
+            if rows <= cols:
+                return polar(momentum) * scale * extra_scale_factor
+            if row_policy == "sparrow":
+                radius = _sparrow_row_radius(rows, cols, extra_scale_factor=extra_scale_factor)
+                normalized = _normalize_sparrow_rows(momentum, radius, eps=gate_eps)
+                return polar(normalized) * scale * extra_scale_factor
+
+            momentum, diagonal, preconditioned = _precondition_rows(momentum, eps=eps)
+            update = polar(preconditioned)
+            for _ in range(1, num_aurora_steps):
+                diagonal, preconditioned = _refine_rows(momentum, update, diagonal, beta=aurora_beta, eps=eps)
+                update = polar(preconditioned)
+            return update * scale * extra_scale_factor
 
         super().__init__(
             params,
@@ -169,6 +216,14 @@ class Aurora(OrthogonalizedOptimizer[HookStateT]):
             scaled_orthogonalize_fn=scaled_orthogonalize_fn,
             weight_update_hook=weight_update_hook,
         )
+
+    @override
+    def pre_weight_update_fn_inplace(self, p: torch.Tensor, update: torch.Tensor) -> None:
+        """Clip tall Sparrow update rows before the base optimizer applies the learning rate."""
+        rows, cols = update.shape[-2:]
+        if self._row_policy == "sparrow" and rows > cols:
+            radius = _sparrow_row_radius(rows, cols, extra_scale_factor=self.extra_scale_factor)
+            _clip_sparrow_rows_inplace(update, radius, eps=self.gate_eps)
 
     @property
     def num_ns_steps(self) -> int:
@@ -186,5 +241,17 @@ class Aurora(OrthogonalizedOptimizer[HookStateT]):
     def eps(self) -> float:
         return self._eps
 
+    @property
+    def row_policy(self) -> RowPolicyT:
+        return self._row_policy
 
-Aurora.__doc__ = inspect.cleandoc(Aurora.__doc__).format(_args_doc=_args_doc)  # type: ignore[arg-type]
+    @property
+    def extra_scale_factor(self) -> float:
+        return self._extra_scale_factor
+
+    @property
+    def gate_eps(self) -> float:
+        return self._gate_eps
+
+
+RowNormedMuon.__doc__ = inspect.cleandoc(RowNormedMuon.__doc__).format(_args_doc=_args_doc)  # type: ignore[arg-type]
