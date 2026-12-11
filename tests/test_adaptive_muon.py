@@ -183,16 +183,12 @@ class AdaptiveMuonTest(parameterized.TestCase):
             rtol=1e-6,
         )
 
-    @parameterized.parameters({"shape": (16, 4)}, {"shape": (4, 16)})
-    def test_normuon_step_preserves_pre_scale_frobenius_norm(self, shape) -> None:
-        """Test that NorMuon preserves the raw orthogonalized update scale through step()."""
-
-        factors = torch.tensor([1.0] * 4 + [2.0] * 11 + [4.0], device=FLAGS.device)
-        if shape[-2] >= shape[-1]:
-            grad = factors[:, None].expand(shape).clone()
-        else:
-            grad = factors[None, :].expand(shape).clone()
-
+    @parameterized.product(
+        moment2_method=["adamuon", "normuon"],
+        shape=[(16, 4), (4, 16)],
+    )
+    def test_step_preserves_pre_scale_frobenius_norm(self, moment2_method, shape) -> None:
+        """Test that AdaMuon and NorMuon preserve the raw orthogonalized update scale through step()."""
         lr = 0.125  # Power-of-two LR keeps update recovery from the param delta exact.
         test_param = nn.Parameter(torch.zeros(shape, dtype=torch.float32, device=FLAGS.device))
         adaptive_opt = AdaptiveMuon(
@@ -200,44 +196,52 @@ class AdaptiveMuonTest(parameterized.TestCase):
             lr=lr,
             momentum=0.0,
             weight_decay=0.0,
-            moment2_method="normuon",
+            moment2_method=moment2_method,
             beta2=0.0,
             scale_mode="spectral",
             fp32_matmul_prec="highest",
         )
         eps = adaptive_opt.param_groups[0]["eps"]
         scale_factor = get_muon_scale_factor(*shape, mode="spectral")
+        avg_dim = -1 if shape[-2] >= shape[-1] else -2
+        expected_moment2 = torch.zeros(
+            shape if moment2_method == "adamuon" else (16, 1) if avg_dim == -1 else (1, 16),
+            dtype=torch.float32,
+            device=FLAGS.device,
+        )
 
-        for beta2 in (0.0, 0.5):
+        for beta2 in (0.0, 0.5):  # Two distinct grads so the beta2=0.5 EMA step is non-degenerate.
             adaptive_opt.param_groups[0]["beta2"] = beta2
-            test_param.grad = grad.clone()
+            with torch.no_grad():
+                test_param.zero_()  # Zero param so -param / lr recovers the update exactly.
+            row_scale = torch.linspace(1.0, 4.0, shape[-2], device=FLAGS.device, dtype=torch.float32)[:, None]
+            col_scale = torch.linspace(1.0, 4.0, shape[-1], device=FLAGS.device, dtype=torch.float32)[None, :]
+            test_param.grad = torch.randn_like(test_param) * row_scale * col_scale
             group_kwargs = {k: v for k, v in adaptive_opt.param_groups[0].items() if k != "params"}
             with utils.fp32_matmul_precision(adaptive_opt.fp32_matmul_prec):
                 orth_grad = adaptive_opt.orthogonalize(test_param, test_param.grad, **group_kwargs)
 
-            avg_dim = -1 if orth_grad.shape[-2] >= orth_grad.shape[-1] else -2
-            expected_moment2 = orth_grad.square().mean(dim=avg_dim, keepdim=True)
-            step_size = expected_moment2.clamp_min(eps).rsqrt_()
-            normalized_update = orth_grad * step_size
+            if moment2_method == "adamuon":
+                expected_moment2.lerp_(orth_grad.square(), 1 - beta2)
+                normalized_update = orth_grad / (expected_moment2.sqrt() + eps)
+            else:
+                expected_moment2.lerp_(orth_grad.square().mean(dim=avg_dim, keepdim=True), 1 - beta2)
+                normalized_update = orth_grad * expected_moment2.clamp_min(eps).rsqrt()
             expected_pre_scale_update = normalized_update * (
                 torch.linalg.vector_norm(orth_grad) / torch.linalg.vector_norm(normalized_update).clamp_min(eps)
             )
             expected_update = expected_pre_scale_update * scale_factor
-            param_before_step = test_param.detach().clone()
 
             adaptive_opt.step()
 
-            state = adaptive_opt.state[test_param]
-            self.assertIn("moment2_buffer", state)
             torch.testing.assert_close(
-                state["moment2_buffer"],
+                adaptive_opt.state[test_param]["moment2_buffer"],
                 expected_moment2,
                 atol=0.0,
                 rtol=0.0,
             )
-            applied_update = (param_before_step - test_param.detach()) / lr
             torch.testing.assert_close(
-                applied_update,
+                -test_param.detach() / lr,
                 expected_update,
                 atol=0.0,
                 rtol=0.0,

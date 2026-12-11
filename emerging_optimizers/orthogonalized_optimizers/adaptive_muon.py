@@ -59,8 +59,8 @@ class AdaptiveMuon(OrthogonalizedOptimizer):
         scale_mode: The type of scale factor to use for the update.
         extra_scale_factor: The additional scale factor to use for the update.
         moment2_method: Method for second moment accumulation ("adamuon", "normuon", or "namo").
-            - "adamuon": Full elementwise second moment (like AdamW).
-            - "normuon": Row or column-wise second moment.
+            - "adamuon": Full elementwise second moment, Frobenius-matched to ``orth_grad``.
+            - "normuon": Row or column-wise second moment, Frobenius-matched to ``orth_grad``.
             - "namo": Scalar adaptive scaling via Frobenius-norm ratio.
         beta2: The exponential decay rate for second moment.
         eps: Small constant for numerical stability.
@@ -203,7 +203,8 @@ class AdaptiveMuon(OrthogonalizedOptimizer):
 
         For all methods:
         1. Updates the second moment as an EMA of (some function of) squared gradients
-        2. Returns the adaptively scaled gradient
+        2. Returns the adaptively scaled gradient ("adamuon" and "normuon" preserve
+           ``orth_grad``'s Frobenius norm before Muon update scaling)
 
         Args:
             orth_grad: The raw orthogonalized gradient tensor before Muon update scaling.
@@ -224,7 +225,9 @@ class AdaptiveMuon(OrthogonalizedOptimizer):
 
             # AdamW-style division: grad / (sqrt(moment2) + eps)
             denom = moment2.sqrt() + eps
-            return orth_grad / denom
+            update = orth_grad / denom
+            # Preserve the raw orthogonalized update norm before applying Muon's scale factor.
+            return self._match_frobenius_norm(update, orth_grad, eps)
 
         elif self.moment2_method == "normuon":
             # NorMuon: Row or column-wise second moment
