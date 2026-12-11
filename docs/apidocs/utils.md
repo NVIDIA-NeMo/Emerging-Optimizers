@@ -10,9 +10,9 @@ emerging_optimizers.utils
     :members:
 
 
-emerging_optimizers.utils.eig
-=============================
-.. automodule:: emerging_optimizers.utils.eig
+emerging_optimizers.utils.linalg
+================================
+.. automodule:: emerging_optimizers.utils.linalg
     :members:
 
 

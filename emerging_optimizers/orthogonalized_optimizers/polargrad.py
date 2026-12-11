@@ -26,7 +26,7 @@ from emerging_optimizers.orthogonalized_optimizers import muon_utils
 from emerging_optimizers.orthogonalized_optimizers.muon_utils import NSCoeffT
 from emerging_optimizers.orthogonalized_optimizers.orthogonalized_optimizer import OrthogonalizedOptimizer, _args_doc
 from emerging_optimizers.utils import FP32MatmulPrecT
-from emerging_optimizers.utils.eig import eigh_with_fallback
+from emerging_optimizers.utils.linalg import eigh_with_fallback, sym_inv_root_from_eigens
 
 
 __all__ = ["PolarGrad", "left_polargrad_orth_fn", "one_sided_polargrad_orth_fn", "right_polargrad_orth_fn"]
@@ -112,6 +112,14 @@ class PolarGrad(OrthogonalizedOptimizer):
 PolarGrad.__doc__ = inspect.cleandoc(PolarGrad.__doc__).format(_args_doc=_args_doc)  # type: ignore[arg-type]
 
 
+@torch.compile
+def _scale_by_nuclear_norm_pow(
+    u: torch.Tensor, eigvals: torch.Tensor, *, alpha: float, extra_scale_factor: float
+) -> torch.Tensor:
+    nuclear_norm_pow = eigvals.double().sqrt().sum().pow(alpha).to(eigvals.dtype)
+    return u * nuclear_norm_pow * extra_scale_factor
+
+
 def one_sided_polargrad_orth_fn(
     grad: torch.Tensor,
     *,
@@ -139,7 +147,7 @@ def one_sided_polargrad_orth_fn(
         alpha: Exponent applied to the nuclear-norm scale factor.
         center_rows: If True, subtract the per-column mean (the average over the row axis, ``dim=0``)
             before and after the update, so each column is zero-mean.
-        eps: Floor on the Gram eigenvalues for the nuclear-norm computation.
+        eps: Tikhonov regularization scale on the Gram eigenvalues in the inverse square root.
         extra_scale_factor: Extra multiplier on the update.
 
     Returns:
@@ -157,14 +165,11 @@ def one_sided_polargrad_orth_fn(
 
     gram = m @ m.transpose(-1, -2) if side == "left" else m.transpose(-1, -2) @ m
     eigvals, eigvecs = eigh_with_fallback(gram)
-    eigvals.clamp_min_(eps)
-    cutoff = eigvals.amax() * gram.shape[-1] * torch.finfo(m.dtype).eps
-    inv_sqrt_eigvals = torch.where(eigvals > cutoff, eigvals.rsqrt(), torch.zeros_like(eigvals))
-    gram_inv_sqrt = (eigvecs * inv_sqrt_eigvals.unsqueeze(-2)) @ eigvecs.transpose(-1, -2)
+    eigvals.clamp_min_(0)
+    gram_inv_sqrt = sym_inv_root_from_eigens(eigvals, eigvecs, p_inv_root=2, eps=eps)
 
     u = gram_inv_sqrt @ m if side == "left" else m @ gram_inv_sqrt
-    nuclear_norm = eigvals.sqrt().sum()
-    update = u * nuclear_norm.pow(alpha) * extra_scale_factor
+    update = _scale_by_nuclear_norm_pow(u, eigvals, alpha=alpha, extra_scale_factor=extra_scale_factor)
 
     if center_rows:
         update = update - update.mean(dim=0, keepdim=True)
