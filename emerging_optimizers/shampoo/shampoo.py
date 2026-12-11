@@ -25,8 +25,8 @@ from torch.optim.optimizer import ParamsT
 from emerging_optimizers import mixin as opt_mixin
 from emerging_optimizers import registry, utils
 from emerging_optimizers.legacy_soap import soap
-from emerging_optimizers.shampoo import matrix_inverse_root_utils, precond_base
-from emerging_optimizers.utils import eig as eig_utils
+from emerging_optimizers.shampoo import precond_base
+from emerging_optimizers.utils import linalg as linalg_utils
 
 
 __all__ = [
@@ -144,11 +144,13 @@ class ShampooPreconditioner:
         Returns:
             The preconditioned matrix, in the parameter basis.
         """
-        eigvals_L, eigvecs_L = eig_utils.eigh_with_fallback(self.kronecker_factor_pair.L)
-        eigvals_R, eigvecs_R = eig_utils.eigh_with_fallback(self.kronecker_factor_pair.R)
+        eigvals_L, eigvecs_L = linalg_utils.eigh_with_fallback(self.kronecker_factor_pair.L)
+        eigvals_R, eigvecs_R = linalg_utils.eigh_with_fallback(self.kronecker_factor_pair.R)
+        eigvals_L.clamp_min_(0)
+        eigvals_R.clamp_min_(0)
 
-        inv_root_L = matrix_inverse_root_utils.inv_root_from_eigens(eigvals_L, eigvecs_L, self.p_inv_root, self.eps)
-        inv_root_R = matrix_inverse_root_utils.inv_root_from_eigens(eigvals_R, eigvecs_R, self.p_inv_root, self.eps)
+        inv_root_L = linalg_utils.sym_inv_root_from_eigens(eigvals_L, eigvecs_L, self.p_inv_root, self.eps)
+        inv_root_R = linalg_utils.sym_inv_root_from_eigens(eigvals_R, eigvecs_R, self.p_inv_root, self.eps)
 
         return inv_root_L @ x @ inv_root_R
 
@@ -227,14 +229,16 @@ class KlShampooPreconditioner(ShampooPreconditioner):
 
     @override
     def precondition(self, x: torch.Tensor) -> torch.Tensor:
-        eigvals_L, eigvecs_L = eig_utils.eigh_with_fallback(self.kronecker_factor_pair.L)
-        eigvals_R, eigvecs_R = eig_utils.eigh_with_fallback(self.kronecker_factor_pair.R)
+        eigvals_L, eigvecs_L = linalg_utils.eigh_with_fallback(self.kronecker_factor_pair.L)
+        eigvals_R, eigvecs_R = linalg_utils.eigh_with_fallback(self.kronecker_factor_pair.R)
+        eigvals_L.clamp_min_(0)
+        eigvals_R.clamp_min_(0)
 
         self.eigenbasis_pair = precond_base.TensorPair(eigvecs_L, eigvecs_R)
         self.eigvals_pair = precond_base.TensorPair(eigvals_L, eigvals_R)
 
-        inv_root_L = matrix_inverse_root_utils.inv_root_from_eigens(eigvals_L, eigvecs_L, self.p_inv_root, self.eps)
-        inv_root_R = matrix_inverse_root_utils.inv_root_from_eigens(eigvals_R, eigvecs_R, self.p_inv_root, self.eps)
+        inv_root_L = linalg_utils.sym_inv_root_from_eigens(eigvals_L, eigvecs_L, self.p_inv_root, self.eps)
+        inv_root_R = linalg_utils.sym_inv_root_from_eigens(eigvals_R, eigvecs_R, self.p_inv_root, self.eps)
 
         return inv_root_L @ x @ inv_root_R
 

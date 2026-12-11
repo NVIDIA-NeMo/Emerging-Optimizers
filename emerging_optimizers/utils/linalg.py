@@ -13,10 +13,126 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import torch
+from absl import logging
 from torch import Tensor
 
+from emerging_optimizers import utils
 
-__all__ = ["inv_root_from_eigens", "mat_inv_4th_root_via_scaled_cans", "mat_inv_sqrt_via_scaled_cans"]
+
+__all__ = [
+    "eigh_with_fallback",
+    "conjugate",
+    "orthogonal_iteration",
+    "sym_inv_root_from_eigens",
+    "mat_inv_4th_root_via_scaled_cans",
+    "mat_inv_sqrt_via_scaled_cans",
+]
+
+
+def eigh_with_fallback(
+    x: Tensor,
+    force_double: bool = False,
+) -> tuple[Tensor, Tensor]:
+    r"""torch.linalg.eigh() function with double precision fallback
+
+    Unified wrapper over eigh() function with automatic fallback and force double precision options.
+    Automatically falls back to double precision on failure and returns eigenvalues in descending order.
+    Default 2nd argument of eigh UPLO is 'L'.
+
+    Args:
+        x: Tensor of shape (*, n, n) where "*" is zero or more batch dimensions consisting of symmetric or
+            Hermitian matrices.
+        force_double: Force double precision computation. Default False.
+
+    Returns:
+        Eigenvalues and eigenvectors tuple (eigenvalues in descending order).
+    """
+    input_dtype = x.dtype
+
+    if force_double:
+        logging.warning("Force double precision")
+        x = x.to(torch.float64)
+
+    try:
+        eigenvalues, eigenvectors = torch.linalg.eigh(x)
+    except (torch.linalg.LinAlgError, RuntimeError) as e:
+        if not force_double:
+            logging.warning("Falling back to double precision: %s", e)
+            # Fallback to double precision if the default precision fails
+            x = x.to(torch.float64)
+            eigenvalues, eigenvectors = torch.linalg.eigh(x)
+        else:
+            raise e
+
+    eigenvalues = eigenvalues.to(input_dtype)
+    eigenvectors = eigenvectors.to(input_dtype)
+
+    # Flip order to descending (`torch.linalg.eigh` returns ascending order by default)
+    eigenvalues = torch.flip(eigenvalues, [-1])
+    eigenvectors = torch.flip(eigenvectors, [-1])
+
+    return (eigenvalues, eigenvectors)
+
+
+def orthogonal_iteration(
+    kronecker_factor: Tensor,
+    eigenbasis: Tensor,
+    power_iter_steps: int,
+) -> tuple[Tensor, Tensor]:
+    """Refines an eigenbasis via power iteration with QR re-orthogonalization.
+
+    Performs ``power_iter_steps`` rounds of ``Q = QR(kronecker_factor @ Q)`` starting from
+    ``eigenbasis``, then returns the approximate eigenvalues and the refined eigenbasis, both sorted
+    in descending eigenvalue order.
+
+    Args:
+        kronecker_factor: Kronecker factor matrix (symmetric, used as the projector).
+        eigenbasis: Starting eigenbasis whose columns will be refined.
+        power_iter_steps: Number of power-iteration / QR rounds to perform.
+
+    Returns:
+        Tuple of (approximate eigenvalues in descending order, refined eigenbasis with columns
+        ordered to match).
+    """
+    Q = eigenbasis
+    for _ in range(power_iter_steps):
+        # Project current eigenbases on kronecker factor
+        Q = kronecker_factor @ Q
+        # Perform QR to maintain orthogonality between iterations
+        Q = torch.linalg.qr(Q).Q
+    with utils.fp32_matmul_precision("highest"):
+        eigvals = conjugate(kronecker_factor, Q, diag=True)
+    sort_idx = torch.argsort(eigvals, descending=True)
+    return eigvals[sort_idx], Q[:, sort_idx]
+
+
+def conjugate(a: Tensor, p: Tensor, diag: bool = False) -> Tensor:
+    """Calculate similarity transformation
+
+    This function calculates :math:`B = P^T A P`. It assumes P is orthogonal so that :math:`P^{-1} = P^T` and
+    the similarity transformation exists.
+
+    Args:
+        a: matrix to be transformed
+        p: An orthogonal matrix.
+        diag: If True, only return the diagonal of the similarity transformation
+
+    Returns:
+        b
+    """
+    if a.dim() not in (2, 3) or p.dim() not in (2, 3):
+        raise TypeError(f"a and p must be 2D matrices or 3D batched matrices. Got {a.dim()} and {p.dim()}")
+    if a.dim() != p.dim():
+        raise ValueError(f"a and p must have the same number of dimensions. Got {a.dim()} and {p.dim()}")
+    if a.dim() == 3 and a.shape[0] != p.shape[0]:
+        raise ValueError(f"a and p must have the same batch dimension. Got {a.shape[0]} and {p.shape[0]}")
+    pta = p.mT @ a
+    if not diag:
+        b = pta @ p
+    else:
+        # return the diagonal of the similarity transformation
+        b = (pta * p.mT).sum(dim=-1)
+    return b
 
 
 def mat_inv_sqrt_via_scaled_cans(
@@ -175,32 +291,29 @@ def mat_inv_4th_root_via_scaled_cans(
     return result if is_batched else result.squeeze(0)
 
 
-def inv_root_from_eigens(
+def sym_inv_root_from_eigens(
     eigvals: Tensor,
     eigvecs: Tensor,
     p_inv_root: float,
     eps: float,
 ) -> Tensor:
-    """Compute a Tikhonov-regularized inverse root ``A^(-1/p_inv_root)`` from an eigendecomposition.
+    """Compute a Tikhonov-regularized inverse pth root from a symmetric eigendecomposition.
 
     For ``A = V diag(w) V^T``, each eigenvalue ``w`` is mapped to ``w^(1/p) / (w^(2/p) + eps^(2/p))``
     with ``p = p_inv_root``. This approaches ``w^(-1/p)`` for ``w >> eps`` and goes to zero for
-    ``w << eps``. Negative eigenvalues are clamped to zero first.
+    ``w << eps``. Eigenvalues must be non-negative; clamp them at the call site when they come from a
+    numerical eigendecomposition.
 
     Args:
-        eigvals: Eigenvalues of a symmetric positive semi-definite matrix, shape ``(n,)``.
-        eigvecs: Corresponding eigenvectors as columns, shape ``(n, n)``, as returned by
+        eigvals: Eigenvalues of a symmetric positive semi-definite matrix, shape ``(..., n)``.
+        eigvecs: Corresponding eigenvectors as columns, shape ``(..., n, n)``, as returned by
             :func:`torch.linalg.eigh`.
         p_inv_root: Inverse root order ``p``.
         eps: Tikhonov regularization scale, in units of the eigenvalues.
 
     Returns:
-        The regularized inverse root, shape ``(n, n)``.
+        The regularized inverse root, shape ``(..., n, n)``.
     """
-    # Eigh can sometime return negative values for numerical 0; clamping to 0 removes them
-    eigvals = eigvals.clamp_min(0)
-
-    # Tikhonov regularization
     exp = 1.0 / p_inv_root
     inv_root_scale = eigvals**exp / (eigvals ** (2 * exp) + eps ** (2 * exp))
-    return (eigvecs * inv_root_scale) @ eigvecs.mT
+    return (eigvecs * inv_root_scale.unsqueeze(-2)) @ eigvecs.mT
