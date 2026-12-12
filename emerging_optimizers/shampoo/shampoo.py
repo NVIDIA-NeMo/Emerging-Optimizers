@@ -331,8 +331,13 @@ class ShampooBase(optim.Optimizer, opt_mixin.WeightDecayMixin):
         self.p_inv_root = p_inv_root
         self.scale_mode = scale_mode
 
-        if lr < 0.0:
-            raise ValueError(f"Invalid learning rate: {lr}")
+        utils.validate_common_hparams(
+            lr=lr,
+            weight_decay=weight_decay,
+            momentum=momentum,
+            shampoo_beta=shampoo_beta,
+            eps=eps,
+        )
         if p_inv_root <= 0 or round(p_inv_root) != p_inv_root:
             raise ValueError(f"p_inv_root must be positive integer, got {p_inv_root}")
 

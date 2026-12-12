@@ -223,12 +223,12 @@ class WeightUpdateHooksTest(parameterized.TestCase):
     @parameterized.parameters((1, 1), (2, 3), (3, 2))
     def test_orthogonalized_optimizer_applies_weight_update_hook(self, *shape: int) -> None:
         param, index = _single_nonzero_random_location(shape, 8.0, self.device)
-        param.grad = param.clone()
+        param.grad = -param.clone()
         expected = torch.zeros_like(param)
         expected.flatten()[index] = 12.0
         optimizer = OrthogonalizedOptimizer(
             [param],
-            lr=-1.0,
+            lr=1.0,
             momentum=0.0,
             weight_decay=0.0,
             nesterov=False,

@@ -401,7 +401,7 @@ class ShampooBaseTest(parameterized.TestCase):
 
         optimizer.step()
 
-    @parameterized.product(lr=[0.25, 0.125], momentum=[0.0, 75], weight_decay=[0.125, 0.05])
+    @parameterized.product(lr=[0.25, 0.125], momentum=[0.0, 0.75], weight_decay=[0.125, 0.05])
     def test_step_3steps_close_to_sgd(self, lr: float, momentum: float, weight_decay: float) -> None:
         p = torch.nn.Parameter(torch.randn(4, 3, device=self.device))
         expected = p.detach().clone()

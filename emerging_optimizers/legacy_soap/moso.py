@@ -74,6 +74,13 @@ class MOSO(opt_mixin.WeightDecayMixin, optim.Optimizer):
         *,
         max_update_rms: float = 0.0,
     ) -> None:
+        utils.validate_common_hparams(
+            lr=lr,
+            weight_decay=weight_decay,
+            momentum=momentum,
+            shampoo_beta=shampoo_beta,
+            eps=eps,
+        )
         self.weight_decay_method = "decoupled"
         self.max_update_rms = max_update_rms
 
