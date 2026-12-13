@@ -422,6 +422,38 @@ class UpdateFunctionTest(parameterized.TestCase):
         self.assertEqual(update.shape, grad.shape)
         self.assertTrue(torch.isfinite(update).all())
 
+    def test_calculate_sim_ademamix_update_weight_sum_debiases_constant_grad_under_warmup(self) -> None:
+        """With a tracked weight sum, the debiased momentum of a constant gradient is that gradient at every step."""
+        grad = torch.randint(1, 5, (4, 5), device=self.device, dtype=torch.float32)
+        exp_avg = torch.zeros_like(grad)
+        exp_avg_sq = torch.zeros_like(grad)
+        exp_avg_weight_sum = torch.zeros((), device=self.device)
+        eps = 1e-8
+        num_warmup_steps = 50
+
+        for step in range(1, 2 * num_warmup_steps + 1):
+            update = update_functions.calculate_sim_ademamix_update(
+                grad,
+                exp_avg,
+                exp_avg_sq,
+                exp_avg_weight_sum,
+                betas=(0.99, 0.999),
+                eps=eps,
+                correct_bias=True,
+                step=step,
+                num_beta_fast_warmup_steps=num_warmup_steps,
+                min_beta_fast=0.9,
+                alpha=0.0,
+            )
+            # alpha=0 leaves the debiased momentum over the debiased RMS, both equal to the constant gradient.
+            torch.testing.assert_close(
+                update,
+                grad / (grad + eps),
+                atol=1e-5,
+                rtol=1e-5,
+                msg=lambda msg, step=step: f"step {step}\n\n{msg}",
+            )
+
 
 class SchedulersTest(parameterized.TestCase):
     @parameterized.parameters(0.0, 0.5, 0.9, 0.999)
@@ -581,10 +613,14 @@ class _CommonScalarOptimizerTests:
 
     - ``OPTIMIZER_CLS``: the optimizer class under test
     - ``STATE_KEYS``: tuple of per-parameter state keys (must include ``"step"``)
+
+    and may set ``SCALAR_STATE_KEYS``, the tensor state keys that hold a 0-d tensor rather than a
+    parameter-shaped buffer.
     """
 
     OPTIMIZER_CLS: type
     STATE_KEYS: tuple[str, ...]
+    SCALAR_STATE_KEYS: tuple[str, ...] = ()
 
     def setUp(self) -> None:
         self.device = FLAGS.device
@@ -614,7 +650,8 @@ class _CommonScalarOptimizerTests:
         for key in self.STATE_KEYS:
             if key == "step":
                 continue
-            self.assertEqual(opt.state[param][key].shape, param.data.shape)
+            expected_shape = torch.Size([]) if key in self.SCALAR_STATE_KEYS else param.data.shape
+            self.assertEqual(opt.state[param][key].shape, expected_shape)
 
     def test_init_group_skip_non_grad_params(self) -> None:
         """``_init_group(..., skip_non_grad_params=...)`` honors the flag."""
@@ -902,7 +939,63 @@ class SimplifiedAdEMAMixOptimizerTest(
     _CommonScalarOptimizerTests, _HasBetasTests, _HasEpsTests, parameterized.TestCase
 ):
     OPTIMIZER_CLS = SimplifiedAdEMAMix
-    STATE_KEYS = ("exp_avg", "exp_avg_sq", "step")
+    STATE_KEYS = ("exp_avg", "exp_avg_sq", "exp_avg_weight_sum", "step")
+    SCALAR_STATE_KEYS = ("exp_avg_weight_sum",)
+
+    def _make_warmup_optimizer(self, param: torch.nn.Parameter) -> SimplifiedAdEMAMix:
+        return SimplifiedAdEMAMix(
+            [param],
+            lr=0.25,
+            betas=(0.99, 0.999),
+            eps=1e-8,
+            weight_decay=0.0,
+            num_beta_fast_warmup_steps=50,
+            min_beta_fast=0.9,
+            alpha=0.0,
+        )
+
+    def test_beta_fast_warmup_debiases_constant_grad_exactly(self) -> None:
+        """During and after the ``beta_fast`` warmup, a constant gradient moves the parameter by the same step."""
+        shape = (15, 31)
+        param = torch.nn.Parameter(torch.randint(-5, 5, shape, device=self.device, dtype=torch.float32))
+        grad = torch.randint(1, 5, shape, device=self.device, dtype=torch.float32)
+        opt = self._make_warmup_optimizer(param)
+        # alpha=0 and a constant positive gradient: debiased momentum and RMS both equal grad, so each step is lr.
+        expected_delta = torch.full(shape, 0.25, device=self.device)
+
+        for step in range(1, 101):
+            old_param = param.detach().clone()
+            param.grad = grad.clone()
+            opt.step()
+            torch.testing.assert_close(
+                old_param - param.detach(),
+                expected_delta,
+                atol=1e-5,
+                rtol=1e-5,
+                msg=lambda msg, step=step: f"step {step}\n\n{msg}",
+            )
+
+    def test_missing_weight_sum_is_rebuilt_from_step(self) -> None:
+        """A state saved before ``exp_avg_weight_sum`` existed continues exactly like an uninterrupted run."""
+        shape = (5, 7)
+        reference = torch.nn.Parameter(torch.randn(shape, device=self.device))
+        resumed = torch.nn.Parameter(reference.detach().clone())
+        reference_opt = self._make_warmup_optimizer(reference)
+        resumed_opt = self._make_warmup_optimizer(resumed)
+        grads = [torch.randn(shape, device=self.device) for _ in range(30)]
+
+        for i, grad in enumerate(grads):
+            if i == 20:
+                del resumed_opt.state[resumed]["exp_avg_weight_sum"]
+            reference.grad = grad.clone()
+            resumed.grad = grad.clone()
+            reference_opt.step()
+            resumed_opt.step()
+
+        torch.testing.assert_close(
+            resumed_opt.state[resumed]["exp_avg_weight_sum"], reference_opt.state[reference]["exp_avg_weight_sum"]
+        )
+        torch.testing.assert_close(resumed, reference)
 
     def test_invalid_min_beta_fast_raises_value_error(self) -> None:
         param = torch.nn.Parameter(torch.randn(3, 3, device=self.device))
