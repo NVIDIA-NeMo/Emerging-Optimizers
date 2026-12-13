@@ -12,6 +12,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import copy
+
 import torch
 from _comparison import assert_equal
 from absl import flags, logging, testing
@@ -22,6 +24,7 @@ from emerging_optimizers.scalar_optimizers import (
     Lion,
     Signum,
     SimplifiedAdEMAMix,
+    _scheduled_ema_weight_sum,
     update_functions,
 )
 from emerging_optimizers.scalar_optimizers.base import SingleMomentumOptimizer
@@ -996,6 +999,65 @@ class SimplifiedAdEMAMixOptimizerTest(
             resumed_opt.state[resumed]["exp_avg_weight_sum"], reference_opt.state[reference]["exp_avg_weight_sum"]
         )
         torch.testing.assert_close(resumed, reference)
+
+    @parameterized.parameters(
+        (None, 0),
+        (None, 1),
+        (None, 1000),
+        (0, 10),
+        (1, 10),
+        (50, 1),
+        (50, 49),
+        (50, 50),
+        (50, 51),
+        (50, 5000),
+    )
+    def test_rebuilt_weight_sum_matches_step_by_step_replay(
+        self, num_warmup_steps: int | None, num_steps: int
+    ) -> None:
+        """The rebuilt weight sum (warmup replay plus closed form tail) equals replaying every step."""
+        group = {"betas": (0.99, 0.999), "num_beta_fast_warmup_steps": num_warmup_steps, "min_beta_fast": 0.9}
+        expected = 0.0
+        for step in range(1, num_steps + 1):
+            beta_fast = 0.99
+            if num_warmup_steps is not None:
+                beta_fast = _schedulers._linear_half_life_warmup_scheduler(
+                    step, beta_end=0.99, beta_start=0.9, num_warmup_steps=num_warmup_steps
+                )
+            expected = beta_fast * expected + 1.0
+
+        self.assertAlmostEqual(_scheduled_ema_weight_sum(num_steps, group), expected, delta=1e-9 * max(1.0, expected))
+
+    @parameterized.parameters(torch.bfloat16, torch.float16)
+    def test_low_precision_checkpoint_round_trip_keeps_fp32_weight_sum(self, dtype: torch.dtype) -> None:
+        """Loading a checkpoint keeps ``exp_avg_weight_sum`` in fp32 and resumes like an uninterrupted run."""
+        shape = (5, 7)
+        reference = torch.nn.Parameter(torch.randn(shape, device=self.device).to(dtype))
+        reference_opt = self._make_warmup_optimizer(reference)
+        grads = [torch.randn(shape, device=self.device).to(dtype) for _ in range(30)]
+        for grad in grads[:20]:
+            reference.grad = grad.clone()
+            reference_opt.step()
+
+        resumed = torch.nn.Parameter(reference.detach().clone())
+        resumed_opt = self._make_warmup_optimizer(resumed)
+        # Deep copy like a real checkpoint, so the two optimizers do not share moment buffers.
+        resumed_opt.load_state_dict(copy.deepcopy(reference_opt.state_dict()))
+        resumed_weight_sum = resumed_opt.state[resumed]["exp_avg_weight_sum"]
+        self.assertEqual(resumed_weight_sum.dtype, torch.float32)
+        assert_equal(resumed_weight_sum, reference_opt.state[reference]["exp_avg_weight_sum"])
+        self.assertIsNot(resumed_weight_sum, reference_opt.state[reference]["exp_avg_weight_sum"])
+
+        for grad in grads[20:]:
+            reference.grad = grad.clone()
+            resumed.grad = grad.clone()
+            reference_opt.step()
+            resumed_opt.step()
+
+        assert_equal(
+            resumed_opt.state[resumed]["exp_avg_weight_sum"], reference_opt.state[reference]["exp_avg_weight_sum"]
+        )
+        assert_equal(resumed, reference)
 
     def test_invalid_min_beta_fast_raises_value_error(self) -> None:
         param = torch.nn.Parameter(torch.randn(3, 3, device=self.device))

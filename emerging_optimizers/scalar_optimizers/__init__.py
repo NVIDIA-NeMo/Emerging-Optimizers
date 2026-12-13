@@ -12,6 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import functools
 from typing import Any, ClassVar, override
 
 import torch
@@ -199,6 +200,27 @@ class SimplifiedAdEMAMix(TwoMomentsOptimizer):
             weight_decay_method=weight_decay_method,
         )
 
+    @override
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        """Loads the optimizer state, keeping ``exp_avg_weight_sum`` in fp32.
+
+        ``torch.optim.Optimizer.load_state_dict`` casts floating point state to the parameter dtype, which would
+        leave the weight sum of a ``bfloat16`` or ``float16`` parameter in low precision after a resume. The saved
+        value is restored as fp32 instead.
+
+        Args:
+            state_dict: Optimizer state, as returned by :meth:`state_dict`.
+        """
+        super().load_state_dict(state_dict)
+        saved_state = state_dict["state"]
+        for group, saved_group in zip(self.param_groups, state_dict["param_groups"]):
+            for p, saved_id in zip(group["params"], saved_group["params"]):
+                saved = saved_state.get(saved_id, {}).get("exp_avg_weight_sum")
+                if saved is not None:
+                    self.state[p]["exp_avg_weight_sum"] = torch.as_tensor(
+                        saved, dtype=torch.float32, device=p.device
+                    ).clone()
+
     @torch.no_grad()  # type: ignore[misc]
     @override
     def _init_group(
@@ -237,15 +259,30 @@ def _scheduled_ema_weight_sum(num_steps: int, group: dict) -> float:
     Returns:
         The weight sum :math:`c_t = \\beta_{\\text{fast}, t} c_{t-1} + 1` with :math:`c_0 = 0`.
     """
-    beta_fast_final = group["betas"][0]
-    num_warmup_steps = group["num_beta_fast_warmup_steps"]
+    return _ema_weight_sum(num_steps, group["betas"][0], group["num_beta_fast_warmup_steps"], group["min_beta_fast"])
+
+
+@functools.lru_cache(maxsize=128)
+def _ema_weight_sum(
+    num_steps: int, beta_fast_final: float, num_warmup_steps: int | None, min_beta_fast: float
+) -> float:
+    """Computes :func:`_scheduled_ema_weight_sum`, cached so parameters sharing a step and schedule reuse it.
+
+    Only the warmup steps are replayed one by one. Once ``beta_fast`` is constant, ``k`` more steps take
+    :math:`c` to :math:`\\beta^k c + (1 - \\beta^k) / (1 - \\beta)` in closed form.
+    """
     weight_sum = 0.0
-    for step in range(1, num_steps + 1):
-        if num_warmup_steps is not None:
+    num_replayed = 0
+    if num_warmup_steps is not None:
+        # The scheduler returns beta_fast_final from step num_warmup_steps on.
+        num_replayed = max(0, min(num_steps, num_warmup_steps - 1))
+        for step in range(1, num_replayed + 1):
             beta_fast = _schedulers._linear_half_life_warmup_scheduler(
-                step, beta_end=beta_fast_final, beta_start=group["min_beta_fast"], num_warmup_steps=num_warmup_steps
+                step, beta_end=beta_fast_final, beta_start=min_beta_fast, num_warmup_steps=num_warmup_steps
             )
-        else:
-            beta_fast = beta_fast_final
-        weight_sum = beta_fast * weight_sum + 1.0
+            weight_sum = beta_fast * weight_sum + 1.0
+    num_constant = num_steps - num_replayed
+    if num_constant > 0:
+        decay = beta_fast_final**num_constant
+        weight_sum = decay * weight_sum + (1.0 - decay) / (1.0 - beta_fast_final)
     return weight_sum
