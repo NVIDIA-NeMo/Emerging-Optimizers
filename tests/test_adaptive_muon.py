@@ -183,7 +183,8 @@ class AdaptiveMuonTest(parameterized.TestCase):
             rtol=1e-6,
         )
 
-    def test_namo_bias_correction_with_constant_grad(self) -> None:
+    @parameterized.parameters({"nesterov": False}, {"nesterov": True})
+    def test_namo_bias_correction_with_constant_grad(self, nesterov: bool) -> None:
         """With a constant gradient the bias corrected NAMO step size is 1, as with no moment EMAs."""
         shape = (8, 16)
         initial_param = torch.randn(shape, dtype=torch.float32, device=FLAGS.device)
@@ -195,7 +196,7 @@ class AdaptiveMuonTest(parameterized.TestCase):
                 lr=0.01,
                 momentum=momentum,
                 weight_decay=0.0,
-                nesterov=False,
+                nesterov=nesterov,
                 moment2_method="namo",
                 beta2=beta2,
                 fp32_matmul_prec="highest",

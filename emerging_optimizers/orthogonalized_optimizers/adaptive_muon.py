@@ -189,6 +189,7 @@ class AdaptiveMuon(OrthogonalizedOptimizer):
         pre_orth_grad: torch.Tensor | None = None,
         momentum: float = 0.0,
         step: int = 1,
+        nesterov: bool = False,
     ) -> torch.Tensor:
         """Apply second moment accumulation and normalization.
 
@@ -203,7 +204,9 @@ class AdaptiveMuon(OrthogonalizedOptimizer):
               \\alpha_t = \\frac{\\sqrt{1 - \\beta_2^t}}{1 - \\beta_1^t}
               \\frac{\\|g_t^{\\text{pre-orth}}\\|_F}{\\sqrt{v_t} + \\varepsilon}
 
-          where :math:`v_t` is the EMA of :math:`\\|G_t\\|_F^2`.
+          where :math:`v_t` is the EMA of :math:`\\|G_t\\|_F^2`. With Nesterov momentum the
+          pre-orth gradient blends the gradient with :math:`M_t`, so for a constant gradient it is
+          :math:`(1 - \\beta_1^{t+1}) G` and :math:`1 - \\beta_1^{t+1}` replaces :math:`1 - \\beta_1^t`.
 
         For all methods:
         1. Updates the second moment as an EMA of (some function of) squared gradients
@@ -219,6 +222,7 @@ class AdaptiveMuon(OrthogonalizedOptimizer):
                 before orthogonalization.
             momentum: (NAMO only) The momentum coefficient, used for bias correction.
             step: (NAMO only) Current optimizer step (1-based), used for bias correction.
+            nesterov: (NAMO only) Whether ``pre_orth_grad`` is the Nesterov blend, used for bias correction.
 
         Returns:
             The adaptively scaled weight update tensor.
@@ -257,7 +261,9 @@ class AdaptiveMuon(OrthogonalizedOptimizer):
             moment2.lerp_(grad_norm_square, 1 - beta2)
 
             # α_t = sqrt(1 - β2^t) / (1 - β1^t) * ||pre_orth_grad||_F / (sqrt(v_t) + ε)
-            bias_correction = (1 - beta2**step) ** 0.5 / (1 - momentum**step)
+            # The Nesterov blend (1 - β1) * G_t + β1 * M_t carries a (1 - β1^(t+1)) bias instead.
+            momentum_bias_step = step + 1 if nesterov else step
+            bias_correction = (1 - beta2**step) ** 0.5 / (1 - momentum**momentum_bias_step)
             pre_orth_norm = torch.linalg.vector_norm(pre_orth_grad)
             alpha_t = pre_orth_norm / (moment2.sqrt() + eps) * bias_correction
             return orth_grad * alpha_t
@@ -329,6 +335,7 @@ class AdaptiveMuon(OrthogonalizedOptimizer):
                     pre_orth_grad=grad if raw_grad is not None else None,
                     momentum=group["momentum"],
                     step=state.get("step", 1),
+                    nesterov=self.nesterov,
                 )
                 update = self._apply_muon_scale(update, update.size(-2), update.size(-1))
 
