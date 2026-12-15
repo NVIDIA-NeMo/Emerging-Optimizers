@@ -26,7 +26,7 @@ __all__ = ["newton_schulz", "newton_schulz_tp", "NSCoeffT", "get_coefficient_ite
 
 CoeffIterMode = Literal["cycle", "repeat_last", "repeat_penultimate"]
 
-NSCoeffT = Literal["simple", "quintic", "polar_express", "cans", "aol", "deepseekv4", "custom", "cubic5"]
+NSCoeffT = Literal["simple", "quintic", "polar_express", "cans", "aol", "deepseekv4", "cubic5"]
 
 _COEFFICIENT_SETS = {
     # Values are rounded to closest representable in single precision.
@@ -93,7 +93,7 @@ _COEFFICIENT_SETS = {
     ],
 }
 
-_COEFFICIENT_ITER_MODES: dict[NSCoeffT, CoeffIterMode] = {
+_COEFFICIENT_ITER_MODES: dict[NSCoeffT | Literal["custom"], CoeffIterMode] = {
     "polar_express": "repeat_penultimate",
     "cans": "repeat_last",
     "deepseekv4": "repeat_last",
@@ -170,7 +170,7 @@ def distributed_normalize_p2(
 def newton_schulz(
     x: torch.Tensor,
     steps: int,
-    coefficient_type: NSCoeffT = "quintic",
+    coefficient_type: NSCoeffT | Literal["custom"] = "quintic",
     custom_coefficient_sets: list[tuple[float, float, float]] | None = None,
     eps: float = 1e-15,
     transpose: bool | None = None,
@@ -190,8 +190,8 @@ def newton_schulz(
 
 
     Parameter ``coefficient_type`` can be one of the following
-      - "simple": Default coefficient set.
-      - "quintic": Quintic iteration with optimized coefficients.
+      - "simple": A single coefficient tuple repeated at every step.
+      - "quintic": Quintic iteration with optimized coefficients (default).
       - "polar_express": Polar Express iteration with optimized coefficients.
       - "cans": CANS iteration with Remez + adaptive interval coefficients.
       - "aol": AOL coefficient set.
@@ -203,7 +203,8 @@ def newton_schulz(
         x: The tensor to be orthogonalized. Must be 2D ``(M, N)`` or 3D ``(B, M, N)`` (batched).
         steps: Number of Newton-Schulz iterations.
         coefficient_type: Type of coefficient set to use for the Newton-Schulz iteration.
-        custom_coefficient_sets: Custom coefficient sets to use for the Newton-Schulz iteration.
+        custom_coefficient_sets: A nonempty list of ``(a, b, c)`` tuples required when ``coefficient_type="custom"``.
+            The iteration cycles through the list until it completes ``steps`` iterations.
         eps: Small constant to avoid division by zero.
         transpose: Whether to transpose the tensor to perform whitening on the smaller dimension.
             If None, will be determined based on the size of the tensor.
