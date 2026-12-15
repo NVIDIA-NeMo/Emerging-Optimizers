@@ -1,43 +1,41 @@
 # Epsilon $\epsilon$
 
-How small should $\epsilon$ be? A small positive constant can prevent division by zero, but its effect depends on the scale of the denominator. If the denominator equals $\epsilon$, adding $\epsilon$ cuts the result in half. Using $\epsilon$ as a lower bound leaves the result unchanged.
-
-We start with a quantization example, then follow the same question through three operations in LLM training. In AdamW, $\epsilon$ can shrink the adaptive update. In vector normalization, it can hide underflow in the norm calculation. When computing a matrix inverse root, we can use $\epsilon$ deliberately to limit how much we amplify directions with small eigenvalues.
+Epsilon ($\epsilon$) is a small positive constant added to a denominator to keep a numerical algorithm well-defined when that denominator can be zero or close to it. The convention is that $\epsilon$ is small enough to be invisible everywhere except where it prevents a NaN — but in practice, whenever the denominator's natural scale approaches $\epsilon$, this guard quietly reshapes the algorithm. This primer covers the two common forms of $\epsilon$, illustrates the side effects through a quantization example, and then looks at how the $\epsilon$ inside Adam(W) interacts with the very small second moments seen early in large-model training, where the textbook default of $10^{-8}$ is no longer negligible and $\epsilon$ has effectively become a hyperparameter to tune.
 
 ## Zero division prevention
 
-For a nonnegative denominator $d$, two common ways to prevent division by zero are to **add** $\epsilon>0$ or to **set a lower bound** of $\epsilon$.
+A common trick in numerical computing to prevent dividing by zero (or a very small value that may lead to overflow) is to apply a small epsilon $\epsilon$. Two forms are commonly used:
 
 $$
-y_{\mathrm{add}} = \frac{x}{d + \epsilon}
-\qquad
-y_{\mathrm{floor}} = \frac{x}{\max(d, \epsilon)}
+y = \frac {x_1} {x_2 + \epsilon}
 $$
 
-Both give $x/\epsilon$ when $d=0$. For $0<d<\epsilon$, the lower bound keeps the result fixed at $x/\epsilon$, while the additive form still varies with $d$. Once $d\geq\epsilon$, the lower bound has no effect. The additive form approaches $x/d$ as $d$ grows relative to $\epsilon$.
+$$
+y = \frac {x_1} {\max(x_2, \epsilon)}
+$$
 
-Consider quantizing a matrix one column at a time. We scale each column so its largest absolute value maps to 127. The second column is all zeros, so its scale becomes infinite and multiplying by zero produces NaNs.
+When $x_2$ is 0, both will return the same value $\frac{x_1} {\epsilon}$. When $0<x_2<\epsilon$, the 2nd form will still return  $\frac{x_1} {\epsilon}$, while the first form will return a value between $(\frac{x_1} {2\epsilon}, \frac{x_1} {\epsilon})$ depending on $x_2$. Below is a simple example from quantization:
 
 ```python
->>> import numpy as np
 >>> np.random.seed(0xbeef)
 >>> x = np.random.rand(4, 4).astype(np.float32)
 >>> x[:, 1] = 0
->>> amax = np.max(np.abs(x), axis=0)
+>>> amax = np.abs(np.max(x, axis=0))
 >>> scale = 127 / amax
->>> np.round(x * scale)
+>>> quant_x = np.round(x * scale)
 array([[103.,  nan,  60.,   8.],
        [ 15.,  nan, 127.,  47.],
        [105.,  nan,  61., 127.],
        [127.,  nan,  41.,  36.]], dtype=float32)
 ```
 
-Adding $\epsilon=10^{-8}$ keeps the scale finite. The second column stays zero and the other columns round to the same integers as before.
+One column of x are all 0, which causes a 0 division later on. If we apply an $\epsilon$, the column can get correct 0 value.
 
 ```python
+>>> ...
 >>> epsilon = 1e-8
 >>> scale = 127 / (amax + epsilon)
->>> np.round(x * scale)
+>>> quant_x = np.round(x * scale)
 array([[103.,   0.,  60.,   8.],
        [ 15.,   0., 127.,  47.],
        [105.,   0.,  61., 127.],
@@ -46,41 +44,45 @@ array([[103.,   0.,  60.,   8.],
 # scale = 127 / np.maximum(amax, epsilon) gets the same results
 ```
 
-We can also set the scale to zero for all-zero columns and leave every other scale unchanged.
+For this operation alone, a proper handling would be identifying amax for a column is 0 and mask corresponding columns for the subsequent operations that lead to 0 division, i.e.
 
 ```python
->>> scale = np.divide(127, amax, where=amax != 0, out=np.zeros_like(amax))
->>> np.round(x * scale)
+>>> ...
+>>> scale = np.divide(127, amax, where=amax!=0, out=np.zeros_like(amax))
+>>> quant_x = np.round(x * scale)
 array([[103.,   0.,  60.,   8.],
        [ 15.,   0., 127.,  47.],
        [105.,   0.,  61., 127.],
        [127.,   0.,  41.,  36.]], dtype=float32)
 ```
 
-### When epsilon is comparable to the denominator
+But given they return the same results, applying an $\epsilon$ is easy and therefore a good compromise.
 
-Now multiply the input by $10^{-8}$ and keep $\epsilon$ fixed. Without $\epsilon$, the scale of each nonzero column would increase by a factor of $10^8$, preserving the quantized values. With $\epsilon=10^{-8}$, even the largest entry in each column is smaller than $\epsilon$.
+### Big epsilon
+
+The idea behind applying an $\epsilon$ to prevent dividing by 0 is that $\epsilon$ is sufficiently small that has no impact in any other cases. When the magnitude of  $\epsilon$ happen to be comparable with the denominator it applies to, its effect can be much wider than its original purpose. Still use the quantization example, but much smaller input:
 
 ```python
 >>> np.random.seed(0xbeef)
 >>> x = np.random.rand(4, 4).astype(np.float32) * 1e-8
 >>> x[:, 1] = 0
->>> amax = np.max(np.abs(x), axis=0)
+>>> amax = np.abs(np.max(x, axis=0))
 >>> epsilon = 1e-8
 >>> scale = 127 / (amax + epsilon)
->>> np.round(x * scale)
+>>> quant_x = np.round(x * scale)
 array([[45.,  0., 28.,  4.],
        [ 7.,  0., 58., 23.],
        [46.,  0., 28., 61.],
        [55.,  0., 19., 17.]], dtype=float32)
 ```
 
-The largest value in the first column now rounds to 55 instead of 127. Setting $\epsilon$ to zero restores the original range but brings back the NaNs. A smaller $\epsilon$ gives us both the original range and a finite scale in this example.
+It looks good, 0 division is prevented, other values are quantized. However, $\epsilon=10^{-8}$ has significantly changed the output:
 
 ```python
+>>> ...
 >>> epsilon = 0
 >>> scale = 127 / (amax + epsilon)
->>> np.round(x * scale)
+>>> quant_x = np.round(x * scale)
 array([[103.,  nan,  60.,   8.],
        [ 15.,  nan, 127.,  47.],
        [105.,  nan,  61., 127.],
@@ -88,18 +90,26 @@ array([[103.,  nan,  60.,   8.],
 
 >>> epsilon = 1e-16
 >>> scale = 127 / (amax + epsilon)
->>> np.round(x * scale)
+>>> quant_x = np.round(x * scale)
 array([[103.,   0.,  60.,   8.],
        [ 15.,   0., 127.,  47.],
        [105.,   0.,  61., 127.],
        [127.,   0.,  41.,  36.]], dtype=float32)
 ```
 
-For each nonzero column, dequantization divides by the same scale, but it cannot undo rounding. Using fewer integer levels makes the spacing between reconstructed values wider. Here, adding $10^{-8}$ nearly doubles the maximum absolute reconstruction error, from $3.53\times10^{-11}$ with masking to $6.86\times10^{-11}$.
+Note that because scale is calculated with the $\epsilon$, although the quantized values changed, effect of $\epsilon$ will cancel out after dequantization. This simplified example is just to show how it can affect output.
 
 ### PyTorch
 
-[AdamW](https://docs.pytorch.org/docs/stable/generated/torch.optim.AdamW) adds $\epsilon$ to $\sqrt{\widehat{v_t}}$, while [`torch.nn.functional.normalize`](https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.normalize) uses $\epsilon$ as a lower bound on the vector norm. In both cases, compare $\epsilon$ with the quantity used as the denominator. If that quantity has already underflowed to zero, reducing $\epsilon$ cannot recover it.
+Both types of applying $\epsilon$ for zero division prevention are used in PyTorch. For example:
+
+* Adding an $\epsilon$ is used for 2nd momentum of [Adam](https://docs.pytorch.org/docs/2.12/generated/torch.optim.adam.Adam_class.html#adam) optimizer.
+* Limiting smallest denominator is used in [torch.nn.functional.normalize](https://docs.pytorch.org/docs/2.12/generated/torch.nn.functional.normalize.html#torch.nn.functional.normalize).
+
+The exact reason of why different prevention techniques are used in different places are not documented. The following pattern seems to be consistent:
+
+* For algorithms that have a public reference, Adam optimizer for example, PyTorch implementation follows the paper.
+* For individual operations where zero division can occur, $\epsilon$ is applied as smallest denominator.
 
 ## LLM training
 
