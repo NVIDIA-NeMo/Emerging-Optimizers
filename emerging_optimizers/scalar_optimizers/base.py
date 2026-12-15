@@ -31,26 +31,6 @@ __all__ = [
 ]
 
 
-def _validate_common_hparams(
-    *,
-    lr: float | None = None,
-    betas: tuple[float, ...] | None = None,
-    eps: float | None = None,
-    weight_decay: float | None = None,
-) -> None:
-    """Validates the hyperparameters shared by most scalar optimizers."""
-    if lr is not None and lr < 0.0:
-        raise ValueError(f"Invalid learning rate: {lr}")
-    if betas is not None:
-        for i, b in enumerate(betas):
-            if not 0.0 <= b < 1.0:
-                raise ValueError(f"Invalid beta at index {i}: {b}")
-    if eps is not None and eps < 0.0:
-        raise ValueError(f"Invalid epsilon value: {eps}")
-    if weight_decay is not None and weight_decay < 0.0:
-        raise ValueError(f"Invalid weight_decay value: {weight_decay}")
-
-
 class _ScalarOptimizerBase(WeightDecayMixin, torch.optim.Optimizer):
     """Shared implementation for scalar optimizers grouped by state shape.
 

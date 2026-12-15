@@ -103,6 +103,23 @@ class ProcrustesStepTest(parameterized.TestCase):
         self.assertLess(final_obj.item(), initial_obj.item() + 1e-6)
 
     @parameterized.product(
+        size=[1, 8, 64],
+        order=[2, 3],
+        kind=["identity", "symmetric"],
+    )
+    def test_symmetric_input_is_unchanged(self, size: int, order: int, kind: str) -> None:
+        """Test that a symmetric Q, which has a zero rotation generator, is returned unchanged and finite."""
+        if kind == "identity":
+            Q = torch.eye(size, device=self.device, dtype=torch.float32)
+        else:
+            A = torch.randn(size, size, device=self.device, dtype=torch.float32)
+            Q = A + A.T
+
+        Q_out = procrustes_step(Q.clone(), order=order)
+
+        torch.testing.assert_close(Q_out, Q, atol=0, rtol=0)
+
+    @parameterized.product(
         max_step_size=[0.015625, 0.03125, 0.0625, 0.125],
         order=[2, 3],
     )

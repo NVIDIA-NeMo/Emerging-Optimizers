@@ -84,7 +84,7 @@ Run on CUDA to see the TF32 precision loss. On CPU both runs produce the same ou
 
 ```python
 def diag_QtLQ(L_in: torch.Tensor, Q_in: torch.Tensor) -> torch.Tensor:
-    """Compute diag(Q.T @ L @ Q) without materializing the full product (matches SOAP's `eig_utils.conjugate(..., diag=True)`)."""
+    """Compute diag(Q.T @ L @ Q) without materializing the full product (matches SOAP's `linalg_utils.conjugate(..., diag=True)`)."""
     QtL = Q_in.T @ L_in
     return (QtL * Q_in.T).sum(dim=-1)
 

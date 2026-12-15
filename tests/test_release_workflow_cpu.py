@@ -139,6 +139,36 @@ class ReleaseGuards(unittest.TestCase):
             self.assertNotIn("password", step.get("with", {}))
             self.assertNotIn("checkout", step["uses"])
 
+    def test_jobs_hold_only_the_grants_their_templates_declare(self) -> None:
+        """Grant each release job only what its steps or its pinned template declare."""
+        self.assertEqual(WORKFLOW["permissions"], {})
+        self.assertEqual(JOBS["pre-flight"]["permissions"], {"contents": "read", "pull-requests": "read"})
+        self.assertEqual(JOBS["bump"]["permissions"], {"contents": "read", "id-token": "write"})
+        self.assertEqual(
+            JOBS["finalize"]["permissions"], {"contents": "read", "pull-requests": "read", "id-token": "write"}
+        )
+        docs = yaml.safe_load((ROOT / ".github/workflows/release-docs.yml").read_text())["jobs"]
+        self.assertEqual(docs["publish-docs"]["permissions"], {"contents": "read"})
+
+    def test_finalize_receives_only_the_secrets_it_reads(self) -> None:
+        """Pass finalize its secrets by name instead of every organization and repository secret."""
+        names = (
+            "OIDC_EXCHANGE_URL",
+            "SLACK_WEBHOOK",
+            "AWS_ASSUME_ROLE_ARN",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AKAMAI_HOST",
+            "AKAMAI_CLIENT_TOKEN",
+            "AKAMAI_CLIENT_SECRET",
+            "AKAMAI_ACCESS_TOKEN",
+            "S3_BUCKET_NAME",
+        )
+        self.assertEqual(JOBS["finalize"]["secrets"], {name: "${{ secrets." + name + " }}" for name in names})
+        for name, job in JOBS.items():
+            with self.subTest(job=name):
+                self.assertNotEqual(job.get("secrets"), "inherit")
+
 
 if __name__ == "__main__":
     unittest.main()
