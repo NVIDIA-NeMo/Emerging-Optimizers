@@ -111,6 +111,7 @@ def calculate_sim_ademamix_update(
     grad: torch.Tensor,
     exp_avg: torch.Tensor,
     exp_avg_sq: torch.Tensor,
+    exp_avg_weight_sum: torch.Tensor | None = None,
     *,
     betas: tuple[float, float],
     eps: float,
@@ -131,7 +132,8 @@ def calculate_sim_ademamix_update(
     .. math::
         m_t = \\beta_{\\text{fast}} m_{t-1} + g_t \\\\
         v_t = \\beta_2 v_{t-1} + (1 - \\beta_2) g_t^2 \\\\
-        \\hat{m}_t = \\frac{m_t}{(1 - \\beta_{\\text{fast}}^t) / (1 - \\beta_{\\text{fast}})} \\\\
+        c_t = \\beta_{\\text{fast}, t} c_{t-1} + 1 \\\\
+        \\hat{m}_t = \\frac{m_t}{c_t} \\\\
         \\hat{v}_t = \\frac{v_t}{1 - \\beta_2^t} \\\\
         \\text{update} = \\frac{\\alpha g_t + \\hat{m}_t}{\\sqrt{\\hat{v}_t} + \\epsilon}
 
@@ -139,6 +141,11 @@ def calculate_sim_ademamix_update(
         grad: The gradient tensor.
         exp_avg: The accumulated first moment of the gradient (modified in place).
         exp_avg_sq: The accumulated second moment of the gradient (modified in place).
+        exp_avg_weight_sum: Optional scalar tensor holding :math:`c_{t-1}`, the total weight that ``exp_avg``
+            assigns to past gradients (modified in place). It gives the exact first moment bias correction when
+            ``beta_fast`` changes over steps, e.g. during warmup. When ``None``, the closed form
+            :math:`(1 - \\beta_{\\text{fast}}^t) / (1 - \\beta_{\\text{fast}})` is used, which is only exact
+            for a constant ``beta_fast``.
         betas: The EMA beta coefficients ``(beta_fast_final, beta2)``.
         eps: Epsilon for the second-moment denominator.
         correct_bias: Whether to apply Adam-style bias correction.
@@ -162,13 +169,18 @@ def calculate_sim_ademamix_update(
 
     # Decay the first moment "theory style": https://arxiv.org/abs/2502.02431
     exp_avg.mul_(beta_fast).add_(grad, alpha=1.0)
+    if exp_avg_weight_sum is not None:
+        exp_avg_weight_sum.mul_(beta_fast).add_(1.0)
 
     # Decay the second moment exponential moving average
     exp_avg_sq.lerp_(grad.square(), 1 - beta2)
 
     if correct_bias:
-        # theory style bias correction
-        bias_correction1 = (1 - beta_fast**step) / (1 - beta_fast)
+        # theory style bias correction. The closed form is only exact for a constant beta_fast, so use the
+        # tracked weight sum when it is available.
+        bias_correction1 = (
+            exp_avg_weight_sum if exp_avg_weight_sum is not None else (1 - beta_fast**step) / (1 - beta_fast)
+        )
         bias_correction2 = 1 - beta2**step
     else:
         bias_correction1 = 1
