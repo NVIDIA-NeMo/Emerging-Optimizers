@@ -183,6 +183,45 @@ class AdaptiveMuonTest(parameterized.TestCase):
             rtol=1e-6,
         )
 
+    @parameterized.parameters({"nesterov": False}, {"nesterov": True})
+    def test_namo_bias_correction_with_constant_grad(self, nesterov: bool) -> None:
+        """With a constant gradient the bias corrected NAMO step size is 1, as with no moment EMAs."""
+        shape = (8, 16)
+        initial_param = torch.randn(shape, dtype=torch.float32, device=FLAGS.device)
+        grad = torch.randn_like(initial_param)
+
+        def make_opt(param: nn.Parameter, momentum: float, beta2: float) -> AdaptiveMuon:
+            return AdaptiveMuon(
+                [param],
+                lr=0.01,
+                momentum=momentum,
+                weight_decay=0.0,
+                nesterov=nesterov,
+                moment2_method="namo",
+                beta2=beta2,
+                fp32_matmul_prec="highest",
+            )
+
+        ema_param = nn.Parameter(initial_param.clone())
+        ema_opt = make_opt(ema_param, momentum=0.9, beta2=0.95)
+        no_ema_param = nn.Parameter(initial_param.clone())
+        no_ema_opt = make_opt(no_ema_param, momentum=0.0, beta2=0.0)
+
+        for step in range(1, 6):
+            ema_before = ema_param.detach().clone()
+            no_ema_before = no_ema_param.detach().clone()
+            ema_param.grad = grad.clone()
+            no_ema_param.grad = grad.clone()
+            ema_opt.step()
+            no_ema_opt.step()
+            torch.testing.assert_close(
+                ema_param.detach() - ema_before,
+                no_ema_param.detach() - no_ema_before,
+                atol=1e-6,
+                rtol=1e-5,
+                msg=lambda msg, step=step: f"step {step}\n\n{msg}",
+            )
+
     @parameterized.parameters({"shape": (16, 4)}, {"shape": (4, 16)})
     def test_normuon_step_preserves_pre_scale_frobenius_norm(self, shape) -> None:
         """Test that NorMuon preserves the raw orthogonalized update scale through step()."""
