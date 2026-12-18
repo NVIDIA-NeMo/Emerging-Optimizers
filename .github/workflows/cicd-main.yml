@@ -209,7 +209,7 @@ jobs:
         with:
           persist-credentials: false
       - name: main
-        uses: ./.github/actions/test-template
+        uses: $/.github/actions/test-template
         with:
           script: ${{ matrix.script }}
           timeout: ${{ matrix.timeout || 10 }}
@@ -248,7 +248,7 @@ jobs:
         with:
           persist-credentials: false
       - name: main
-        uses: ./.github/actions/test-template
+        uses: $/.github/actions/test-template
         with:
           script: L1_Tests_GPU
           timeout: 60
@@ -281,7 +281,7 @@ jobs:
           merge-multiple: true
 
       - name: Publish Test Report
-        uses: EnricoMi/publish-unit-test-result-action@d0a4676d0e0b938bc201470d88276b7c74c712b3 # v2
+        uses: EnricoMi/publish-unit-test-result-action@d0a4676d0e0b938bc201470d88276b7c74c712b3 # v2.24.0
         with:
           files: "**/*.xml"
           fail_on: "nothing"
@@ -302,7 +302,7 @@ jobs:
           merge-multiple: true
 
       - name: Publish Test Report
-        uses: EnricoMi/publish-unit-test-result-action@d0a4676d0e0b938bc201470d88276b7c74c712b3 # v2
+        uses: EnricoMi/publish-unit-test-result-action@d0a4676d0e0b938bc201470d88276b7c74c712b3 # v2.24.0
         with:
           files: "**/*.xml"
           fail_on: "nothing"

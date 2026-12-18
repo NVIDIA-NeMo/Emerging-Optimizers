@@ -96,6 +96,7 @@ jobs:
           repository: NVIDIA-NeMo/FW-CI-templates
           ref: 859ae21dd5588c87e3bde499ddab7a3025773e8d # v0.74.0 # pragma: allowlist secret
           path: FW-CI-templates
+          persist-credentials: false
 
       - uses: ./FW-CI-templates/.github/actions/publish-docs
         # This workflow runs either on main, or on a version tag. Any other git ref will lead
