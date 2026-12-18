@@ -121,13 +121,17 @@ class TestNewtonSchulz(parameterized.TestCase):
             rtol=1e-7,
         )
 
-    def test_preserve_values_with_underflowed_norm_in_fp64(self):
+    @parameterized.parameters(
+        (256, 256),
+        (256, 128),
+    )
+    def test_preserve_values_with_underflowed_norm_in_fp64(self, dim1, dim2):
         scale = 1e-30
-        x = torch.randn(256, 256, device=self.device, dtype=torch.float32) * scale
+        x = torch.randn(dim1, dim2, device=self.device, dtype=torch.float32) * scale
         assert torch.linalg.vector_norm(x) == 0  # should underflow
         norm_ref = torch.linalg.vector_norm(x, dtype=torch.double)
         assert norm_ref != 0
-        out = muon_utils.newton_schulz(x, steps=0, normalize_in_double=True)
+        out = muon_utils.newton_schulz(x, steps=0)
         torch.testing.assert_close(x / norm_ref, out, atol=0, rtol=1e-6)
 
     @parameterized.parameters(

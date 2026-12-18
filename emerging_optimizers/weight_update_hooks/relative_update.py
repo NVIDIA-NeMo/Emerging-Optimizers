@@ -14,6 +14,8 @@
 # limitations under the License.
 import torch
 
+from emerging_optimizers import utils
+
 
 __all__ = ["RelativeUpdateHook"]
 
@@ -41,8 +43,8 @@ class RelativeUpdateHook:
         p: torch.Tensor,
         update: torch.Tensor,
     ) -> None:
-        weight_norm = torch.linalg.vector_norm(p, dtype=torch.float32)
-        update_norm = torch.linalg.vector_norm(update, dtype=torch.float32)
+        weight_norm = utils.fnorm(p)
+        update_norm = utils.fnorm(update)
         is_numerical_zero = (weight_norm < self.eps) | (update_norm < self.eps)
         scale = torch.where(
             is_numerical_zero,

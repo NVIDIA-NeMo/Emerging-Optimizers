@@ -16,7 +16,7 @@ from typing import Any
 
 import torch
 
-from emerging_optimizers import registry
+from emerging_optimizers import registry, utils
 from emerging_optimizers.orthogonalized_optimizers import muon
 from emerging_optimizers.weight_update_hooks import HyperballHook
 
@@ -76,7 +76,7 @@ class MuonHyperball(muon.Muon[None]):
         with torch.no_grad():
             for group in self.param_groups:
                 for p in group["params"]:
-                    p_norm = torch.linalg.vector_norm(p, dtype=torch.float32)
+                    p_norm = utils.fnorm(p)
                     if p_norm < hyperball_eps:  # p_norm is non-negative, abs() is not needed
                         raise ValueError(
                             "MuonHyperball requires all parameters to have non-zero norm. "
