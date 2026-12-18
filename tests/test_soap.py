@@ -277,7 +277,7 @@ class SoapFunctionsTest(parameterized.TestCase):
         kl_shampoo_update_ref(kronecker_factor_list_ref, **kwargs)
 
         eigvals_list = [
-            utils.eig.conjugate(kronecker_factor, eigenbasis, diag=True)
+            utils.linalg.conjugate(kronecker_factor, eigenbasis, diag=True)
             for kronecker_factor, eigenbasis in zip(kronecker_factor_list, eigenbasis_list, strict=True)
         ]
         soap.update_kronecker_factors_kl_shampoo(kronecker_factor_list, eigvals_list=eigvals_list, **kwargs)

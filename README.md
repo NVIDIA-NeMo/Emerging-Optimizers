@@ -83,6 +83,10 @@ with torch.optim.preserve_state_dtype_on_load():
 
 On older PyTorch versions, copy the saved fp32 state tensors back into `optimizer.state` after loading.
 
+### Epsilon is not negligible for small gradients
+
+The `eps` that guards a denominator, such as Adam's $\sqrt{\hat{v}_t} + \epsilon$ or the norm floor in `F.normalize`, reshapes the result whenever the denominator is not far above `eps`, which is common for gradients in large models training. See the [epsilon primer](docs/primer/epsilon.md) for details.
+
 ## Benchmarks
 
 Benchmark of Muon can be found in our [blog](https://developer.nvidia.com/blog/advancing-emerging-optimizers-for-accelerated-llm-training-with-nvidia-megatron/).

@@ -22,7 +22,7 @@ emerging_optimizers.orthogonalized_optimizers
 
 
 :hidden:`Aurora`
-~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~
 
 .. autoclass:: Aurora
     :members:

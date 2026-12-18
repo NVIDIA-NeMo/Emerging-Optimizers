@@ -22,7 +22,7 @@ import torch
 from torch.optim.optimizer import Optimizer
 
 from emerging_optimizers import mixin as opt_mixin
-from emerging_optimizers import registry
+from emerging_optimizers import registry, utils
 
 
 __all__ = [
@@ -73,12 +73,7 @@ class ObliqueSGD(opt_mixin.WeightDecayMixin, Optimizer):
         eps: float = 1e-8,
         scale_mode: ObliqueScaleT = "unit_l2_norm",
     ) -> None:
-        if lr < 0.0:
-            raise ValueError(f"Invalid learning rate: {lr}")
-        if not 0.0 <= momentum < 1.0:
-            raise ValueError(f"Invalid momentum value: {momentum}")
-        if weight_decay < 0.0:
-            raise ValueError(f"Invalid weight_decay value: {weight_decay}")
+        utils.validate_common_hparams(lr=lr, weight_decay=weight_decay, momentum=momentum, eps=eps)
 
         defaults = dict(lr=lr, momentum=momentum, weight_decay=weight_decay, dim=dim, eps=eps, scale_mode=scale_mode)
         self.weight_decay_method = weight_decay_method
@@ -248,14 +243,11 @@ class ObliqueAdam(opt_mixin.WeightDecayMixin, Optimizer):
             correct_bias: Whether to correct bias in Adam-like computation.
             scale_mode: The mode for scaling the Riemannian gradients and manifold retractions.
         """
-        if lr < 0.0:
-            raise ValueError(f"Invalid learning rate: {lr}")
+        utils.validate_common_hparams(lr=lr, weight_decay=weight_decay, eps=eps)
         if not 0.0 <= betas[0] < 1.0:
             raise ValueError(f"Invalid beta1 value: {betas[0]}")
         if not 0.0 <= betas[1] < 1.0:
             raise ValueError(f"Invalid beta2 value: {betas[1]}")
-        if weight_decay < 0.0:
-            raise ValueError(f"Invalid weight_decay value: {weight_decay}")
 
         defaults = dict(
             lr=lr,

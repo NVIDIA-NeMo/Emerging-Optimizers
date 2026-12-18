@@ -1,6 +1,8 @@
-# Epsilon $\epsilon$ in Adam optimizer
+# Epsilon $\epsilon$
 
-Epsilon ($\epsilon$) is a small positive constant added to a denominator to keep a numerical algorithm well-defined when that denominator can be zero or close to it. The convention is that $\epsilon$ is small enough to be invisible everywhere except where it prevents a NaN — but in practice, whenever the denominator's natural scale approaches $\epsilon$, this guard quietly reshapes the algorithm. This primer covers the two common forms of $\epsilon$, illustrates the side effects through a quantization example, and then looks at how the $\epsilon$ inside Adam(W) interacts with the very small second moments seen early in large-model training, where the textbook default of $10^{-8}$ is no longer negligible and $\epsilon$ has effectively become a hyperparameter to tune.
+Epsilon ($\epsilon$) is a small positive constant added to, or used as a floor for, a denominator so a numerical algorithm stays well-defined when that denominator can be zero or close to it. The convention is that $\epsilon$ is small enough to be invisible everywhere except where it prevents a NaN or Inf. In practice, whenever the denominator's natural scale approaches $\epsilon$, or underflows below it, the guard quietly reshapes the result. Because we don't use double precision in LLM training, it has become quite common that $\epsilon$ become comparable or larger than the denominator.
+
+This primer first introduces the two common forms, additive ($x_2+\epsilon$) and floor ($\max(x_2,\epsilon)$), and shows their side effects with a quantization example. It then covers three places in LLM optimizers where $\epsilon$ is no longer negligible: the second moment in Adam(W), Frobenius-norm normalization (e.g. before Newton–Schulz in Muon), and eigenvalue inversion in Kronecker-factored preconditioners such as Shampoo and SOAP. For each, it describes how this repo handles the case without relying on $\epsilon$: a magnitude-aware second moment (MAdam), norms accumulated in double precision, and Tikhonov-filtered inverse roots. It closes on why a small, tuned $\epsilon$ remains the practical default.
 
 ## Zero division prevention
 
@@ -20,7 +22,7 @@ When $x_2$ is 0, both will return the same value $\frac{x_1} {\epsilon}$. When $
 >>> np.random.seed(0xbeef)
 >>> x = np.random.rand(4, 4).astype(np.float32)
 >>> x[:, 1] = 0
->>> amax = np.abs(np.max(x, axis=0))
+>>> amax = np.max(np.abs(x), axis=0)
 >>> scale = 127 / amax
 >>> quant_x = np.round(x * scale)
 array([[103.,  nan,  60.,   8.],
@@ -29,7 +31,7 @@ array([[103.,  nan,  60.,   8.],
        [127.,  nan,  41.,  36.]], dtype=float32)
 ```
 
-One column of x are all 0, which causes a 0 division later on. If we apply an $\epsilon$, the column can get correct 0 value.
+One column of x is all 0, which causes a 0 division later on. If we apply an $\epsilon$, the column can get correct 0 value.
 
 ```python
 >>> ...
@@ -66,7 +68,7 @@ The idea behind applying an $\epsilon$ to prevent dividing by 0 is that $\epsilo
 >>> np.random.seed(0xbeef)
 >>> x = np.random.rand(4, 4).astype(np.float32) * 1e-8
 >>> x[:, 1] = 0
->>> amax = np.abs(np.max(x, axis=0))
+>>> amax = np.max(np.abs(x), axis=0)
 >>> epsilon = 1e-8
 >>> scale = 127 / (amax + epsilon)
 >>> quant_x = np.round(x * scale)
@@ -156,17 +158,72 @@ When $g_t$ is comparable to $\epsilon$, the impact of $\epsilon$ depends on the 
 
 A much smaller update is applied because $\epsilon$ makes the denominator meaningfully larger than $\sqrt{\widehat{v_t}}$ alone. The effect wears off once the gradient is more than three orders of magnitude larger than $\epsilon$.
 
+### Normalization
+
+$\epsilon$ in normalization can also impact the result dramatically. Use the simplest Euclidean norm as example:
+
+```python
+torch.manual_seed(0xdeadace)
+x = torch.randn(4) * 1e-25
+
+F.normalize(x, p=2, dim=-1)
+# output tensor([ 3.0503e-14,  7.6455e-14, -1.2383e-13, -4.1113e-14])
+
+# Should be safe in double, so set eps to 0
+F.normalize(x.double(), p=2, dim=-1, eps=0)
+# output tensor([ 0.1977,  0.4956, -0.8027, -0.2665], dtype=torch.float64)
+
+F.normalize(x, p=2, dim=-1, eps=0)
+# output tensor([inf, inf, -inf, -inf])
+
+F.normalize(x.double(), p=2, dim=-1)
+# output tensor([ 3.0503e-14,  7.6455e-14, -1.2383e-13, -4.1113e-14], dtype=torch.float64)
+```
+
+Although 0 division is prevented, the results are far from correct with the default eps of $10^{-12}$. The norm of `x` is about $1.5 \times 10^{-25}$, far below $\epsilon$, so the floor takes over and the output is $x/\epsilon$. The result is the same in double precision when eps is left unchanged: the problem here is the size of $\epsilon$ relative to the norm, not precision.
+
+As discussed in the early section, $\epsilon$ must be sufficiently smaller than the value it guards. Lowering it below the norm fixes double precision, but not single precision. In single precision, $x^2$ (around $10^{-50}$) underflows to 0 inside `normalize`, so the computed norm is 0 and the output is $x/\epsilon$ for any $\epsilon$:
+
+```python
+F.normalize(x.double(), p=2, dim=-1, eps=1e-30)
+# output tensor([ 0.1977,  0.4956, -0.8027, -0.2665], dtype=torch.float64)
+
+F.normalize(x, p=2, dim=-1, eps=1e-30)
+# tensor([  30502.5176,   76455.0156, -123831.6875,  -41112.7578])
+```
+
+If such small values occur in training (usually in gradients), normalizing in single precision should be considered dangerous and needs extra care. There are generally two mitigations:
+
+* Use double precision to compute norm. Since the input is still representable in single precision, the normalized values should also be representable in single precision. Using double precision can prevent internal computation from underflowing (or overflowing for large input). [torch.linalg.vector_norm](https://docs.pytorch.org/docs/2.12/generated/torch.linalg.vector_norm.html) has an argument `dtype` for that purpose.
+* Scale the input. In above example, we can scale input by 1e25 then everything would be fine in single precision. But the scale also becomes a runtime parameter needs to be carefully chosen.
+
+### Eigenvalues
+
+In optimizers like Shampoo, SOAP, etc., eigenvalues are used to calculate matrix inverse or inverse root. $\epsilon$ based 0 division prevention is applied in many places. The same problem can occur when eigenvalues are small, $\epsilon$ limits the minimum eigenvalue that is taken into account.
+
+There is also a more difficult case. Early in the training, Kronecker factors ($L$ and $R$) are singular so that some eigenvalues would be 0 or numerical 0 (a tiny value) in practice. Technically, what we need in such case is a pseudo inverse and 0 eigenvalues should be excluded. But many implementations instead rely on eps, which would inflate the inverse matrix by $\frac{1}{\epsilon}$ and can make the optimizer unstable. Numerical stability of eigenvalues and eigenvectors under such circumstance is out of the scope of this primer. We introduce the case here for awareness. There have been many algorithms developed to mitigate the issue; they are left as an exercise for readers.
+
 ### What's next?
 
 Each scenario can be handled properly.
 
+In AdamW:
+
 * If both $m_t$ and $v_t$ are zero — either because $g_t$ has been exactly zero or because both $g_t$ and $g_t^2$ underflowed — the update is already zero and can be skipped explicitly.
 * If only $v_t$ underflowed, it is an open question whether the update should be skipped. It can also be handled by:
   * Using double precision for $v_t$.
-  * Applying a scaling factor to $v_t$ to make it magnitude-aware — e.g. storing the moving average of $10^8 g_t^2$ and cancelling the scaling during the update step. The factor itself can also be made a learnable parameter.
+  * Applying a scaling factor to $v_t$ to make it magnitude-aware — e.g. storing the moving average of $10^8 g_t^2$ and cancelling the scaling during the update step. Making the factor itself a learnable parameter is left for future work.
 * If both $m_t$ and $v_t$ are representable, there is no need for $\epsilon$.
+
+MAdam ({py:func}`~emerging_optimizers.scalar_optimizers.update_functions.calculate_madam_update`) implements the first bullet and the scaling-factor option: it masks the update where $m_t = 0$, and stores the second moment as the moving average of $(\sqrt{s}\, g_t)^2$ with a fixed power-of-two scale $s$.
+
+In normalization, we've decided to remove eps and solely rely on double precision for normalization throughout the entire repo. It should be sufficient for any values encountered during LLM training, which is in mixed precision with single precision as the highest. If the norm of a single precision input is 0 even when computed in double precision, the entire input is 0. Without eps, such an input gives 0/0 = NaN; we leave it unguarded on purpose, because the problem is in training itself, e.g. 0 gradient tensor from a dead expert, rather than numerical insufficiency, and a NaN makes it visible.
+
+For eigenvalues, we now use Tikhonov regularization as default and apply suitable mitigation case by case.
+
+## Final words
 
 It should be noted that making the zero division prevention "better" may not directly translate to better training accuracy. The update is highly coupled with the choice of learning rate and many other hyperparameters. Although a large $\epsilon$ changes the magnitude of the update, this can be compensated by careful learning rate scaling. In practice, making $\epsilon$ smaller — $10^{-15}$ for example — has shown better results when training large models than the default $10^{-8}$. Making $\epsilon$ sufficiently small and tuning other hyperparameters along with it remains the easiest way to prevent zero division in practice. To some extent, $\epsilon$ itself has become a hyperparameter that can be adjusted. (Its exact mathematical implication is out of this primer's scope, but can be formally defined as well.)
 
-We should also try to find out under what circumstances the "better" handling described above would achieve better results in large-scale training. A magnitude aware Adam optimizer shall be created to serve the purpose.
+We should also try to find out under what circumstances the "better" handling described above would achieve better results in large-scale training. A magnitude aware version can be developed for each scenario.
 

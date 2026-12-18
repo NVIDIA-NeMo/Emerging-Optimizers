@@ -68,8 +68,9 @@ class Muon(OrthogonalizedOptimizer[HookStateT]):
 
     Args:
         {_args_doc}
-        coefficient_type: The type of coefficient set to use for the Newton-Schulz iteration. Can be one of
-            ["simple", "quintic", "polar_express", "cans", "aol", "deepseekv4", "cubic5", "custom"].
+        coefficient_type: Built-in Newton-Schulz coefficient set. Choose from ``"polar_express"`` (default),
+            ``"simple"``, ``"quintic"``, ``"cans"``, ``"aol"``, ``"deepseekv4"``, or ``"cubic5"``.
+            The ``"cubic5"`` schedule requires ``num_ns_steps=5``.
         num_ns_steps: The number of iteration steps to use in the Newton-Schulz iteration.
         scale_mode: The type of scale factor to use for the update. Defaults to "spectral" style scaling.
         extra_scale_factor: The additional scale factor to use for the update. Defaults to 0.2, following the recipe

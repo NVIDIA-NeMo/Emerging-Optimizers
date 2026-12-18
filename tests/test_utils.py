@@ -20,7 +20,7 @@ from absl import flags, logging
 from absl.testing import absltest, parameterized
 
 from emerging_optimizers import triton_kernels, utils
-from emerging_optimizers.utils import get_pg_rank, get_pg_size
+from emerging_optimizers.utils import get_pg_rank, get_pg_size, validate_common_hparams
 
 
 flags.DEFINE_enum("device", "cpu", ["cpu", "cuda"], "Device to run tests on")
@@ -108,6 +108,34 @@ class FnormTest(parameterized.TestCase):
         x = torch.randn(4, 4, device=self.device)
         with self.assertRaisesRegex(TypeError, "must be 3D"):
             utils.fnorm(x, batched=True)
+
+
+class ValidateCommonHparamsTest(parameterized.TestCase):
+    def test_accepts_valid_inputs(self) -> None:
+        validate_common_hparams()
+        validate_common_hparams(
+            lr=0.0,
+            weight_decay=0.0,
+            momentum=0.0,
+            betas=(0.0, 0.95),
+            eps=0.0,
+            shampoo_beta=0.0,
+        )
+
+    @parameterized.parameters(
+        ({"lr": -0.1}, "Invalid learning rate"),
+        ({"weight_decay": -0.1}, "Invalid weight_decay value"),
+        ({"momentum": -0.1}, "Invalid momentum"),
+        ({"momentum": 1.0}, "Invalid momentum"),
+        ({"betas": (0.9, 1.0)}, "Invalid beta at index 1"),
+        ({"betas": (-0.1, 0.9)}, "Invalid beta at index 0"),
+        ({"eps": -1e-8}, "Invalid epsilon value"),
+        ({"shampoo_beta": -0.1}, "Invalid shampoo_beta"),
+        ({"shampoo_beta": 1.0}, "Invalid shampoo_beta"),
+    )
+    def test_rejects_invalid_inputs(self, kwargs: dict, message: str) -> None:
+        with self.assertRaisesRegex(ValueError, message):
+            validate_common_hparams(**kwargs)
 
 
 if __name__ == "__main__":
