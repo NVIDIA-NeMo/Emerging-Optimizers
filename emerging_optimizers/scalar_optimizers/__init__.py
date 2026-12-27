@@ -138,13 +138,13 @@ class LaProp(TwoMomentsOptimizer):
 
     @override
     def pre_step_inplace(self, p: torch.Tensor, group: dict) -> Any:
-        return utils.fnorm(p.data) if self.frob_normalize else None
+        return utils.fnorm(p.data.float()) if self.frob_normalize else None
 
     @override
     def post_step_inplace(self, p: torch.Tensor, group: dict, ctx: Any) -> None:
         if self.frob_normalize:
             pre_norm = ctx
-            p.data.mul_(pre_norm / utils.fnorm(p.data).clamp_min(group["eps"]))
+            p.data.mul_(pre_norm / utils.fnorm(p.data.float()).clamp_min(group["eps"]))
 
 
 @register_optimizer("sim_ademamix")

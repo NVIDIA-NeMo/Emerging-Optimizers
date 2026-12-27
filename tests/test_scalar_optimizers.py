@@ -937,6 +937,14 @@ class LaPropOptimizerTest(_CommonScalarOptimizerTests, _HasBetasTests, _HasEpsTe
         opt.step()
         torch.testing.assert_close(param.norm(), original_norm, atol=0, rtol=2e-5)
 
+    def test_frob_normalize_bf16_param(self) -> None:
+        param = torch.nn.Parameter(torch.randint(1, 5, (15, 31), device=self.device, dtype=torch.bfloat16))
+        opt = LaProp([param], lr=4.0, frob_normalize=True)
+        param.grad = torch.randint(-2, 3, (15, 31), device=self.device, dtype=torch.bfloat16)
+        original_norm = param.float().norm()
+        opt.step()
+        torch.testing.assert_close(param.float().norm(), original_norm, atol=0, rtol=1e-2)
+
 
 class SimplifiedAdEMAMixOptimizerTest(
     _CommonScalarOptimizerTests, _HasBetasTests, _HasEpsTests, parameterized.TestCase
