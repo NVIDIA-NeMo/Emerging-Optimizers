@@ -12,6 +12,7 @@ legacy-soap.md
 riemannian-optimizers.md
 psgd.md
 scalar-optimizers.md
+contrib.md
 weight-update-hooks.md
 mixin.md
 utils.md
