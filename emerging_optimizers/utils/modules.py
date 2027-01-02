@@ -98,6 +98,23 @@ class Conv1dFlatWeights(nn.Conv1d):
         return (self.out_channels, self.in_channels // self.groups, self.kernel_size[0])
 
     @override
+    def reset_parameters(self) -> None:
+        if self.weight.dim() != 2:
+            super().reset_parameters()
+            return
+
+        if self.has_bias:
+            weight = self.weight[..., :-1].view(self.weight_shape)
+        else:
+            weight = self.weight.view(self.weight_shape)
+        nn.init.kaiming_uniform_(weight, a=math.sqrt(5))
+        if self.has_bias:
+            fan_in, _ = nn.init._calculate_fan_in_and_fan_out(weight)
+            if fan_in != 0:
+                bound = 1 / math.sqrt(fan_in)
+                nn.init.uniform_(self.weight[..., -1], -bound, bound)
+
+    @override
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.has_bias:
             weight = self.weight[..., :-1].view(self.weight_shape)

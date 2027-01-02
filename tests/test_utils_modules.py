@@ -116,6 +116,46 @@ class TestConv1dFlatWeights(parameterized.TestCase):
         else:
             assert_equal(conv.weight.grad.view(-1), conv_flat.weight.grad.reshape(-1))
 
+    @parameterized.product(
+        in_channels=[2, 4],
+        out_channels=[4, 6],
+        kernel_size=[2, 3],
+        groups=[1, 2],
+        bias=[False, True],
+    )
+    def test_reset_parameters_matches_conv1d(self, in_channels, out_channels, kernel_size, groups, bias):
+        kwargs = dict(
+            in_channels=in_channels,
+            out_channels=out_channels,
+            kernel_size=kernel_size,
+            groups=groups,
+            bias=bias,
+            device=self.device,
+        )
+        conv = nn.Conv1d(**kwargs)
+        conv_flat = Conv1dFlatWeights(**kwargs)
+
+        torch.manual_seed(1234)
+        conv.reset_parameters()
+        torch.manual_seed(1234)
+        conv_flat.reset_parameters()
+
+        if bias:
+            expected = torch.cat([conv.weight.detach().view(out_channels, -1), conv.bias.detach()[:, None]], dim=1)
+        else:
+            expected = conv.weight.detach().view(out_channels, -1)
+        assert_equal(conv_flat.weight.detach(), expected)
+
+    @parameterized.parameters(False, True)
+    def test_reset_parameters_after_meta_init(self, bias):
+        with torch.device("meta"):
+            conv_flat = Conv1dFlatWeights(in_channels=4, out_channels=6, kernel_size=3, bias=bias)
+        conv_flat.to_empty(device=self.device)
+        conv_flat.reset_parameters()
+
+        x = torch.randn(2, 4, 5, device=self.device)
+        self.assertTrue(conv_flat(x).isfinite().all())
+
 
 if __name__ == "__main__":
     absltest.main()
